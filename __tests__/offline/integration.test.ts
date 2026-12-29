@@ -1,77 +1,26 @@
-/**
- * @jest-environment jsdom
- */
-
+import './indexeddb-fixture';
+import { fetchThreads } from '@/lib/db/threads';
 import { offlineManager } from '@/lib/offline/manager';
 import { offlineDataLayer } from '@/lib/offline/dataLayer';
 import { offlineChatActions } from '@/lib/offline/chatActionsOffline';
 import type { ChatMessage, ChatThread } from '@/lib/types';
 
-// Mock external dependencies
-jest.mock('@/lib/db/threads');
-jest.mock('@/lib/db/messages');
-
-// Mock IndexedDB globally to avoid redefinition issues
-const mockIDBRequest = {
-  result: null as any,
-  error: null,
-  onsuccess: null as any,
-  onerror: null as any,
-};
-
-const mockObjectStore = {
-  put: jest.fn(() => mockIDBRequest),
-  get: jest.fn(() => mockIDBRequest),
-  getAll: jest.fn(() => mockIDBRequest),
-  delete: jest.fn(() => mockIDBRequest),
-  clear: jest.fn(() => mockIDBRequest),
-  createIndex: jest.fn(),
-  index: jest.fn(() => ({ getAll: jest.fn(() => mockIDBRequest) })),
-};
-
-const mockTransaction = {
-  objectStore: jest.fn(() => mockObjectStore),
-};
-
-const mockDatabase = {
-  transaction: jest.fn(() => mockTransaction),
-  objectStoreNames: { contains: jest.fn(() => false) },
-  createObjectStore: jest.fn(() => mockObjectStore),
-};
-
-const mockOpenRequest = {
-  ...mockIDBRequest,
-  onupgradeneeded: null as any,
-};
-
-// Set up IndexedDB mock once
-if (!window.indexedDB) {
-  Object.defineProperty(window, 'indexedDB', {
-    value: { open: jest.fn(() => mockOpenRequest) },
-    writable: true,
-  });
-}
+jest.mock('@/lib/db/threads', () => ({
+  fetchThreads: jest.fn(), createThread: jest.fn(), updateThreadTitle: jest.fn(), deleteThread: jest.fn(),
+}));
+jest.mock('@/lib/db/messages', () => ({ addMessage: jest.fn() }));
 
 describe('Offline Functionality Integration Tests', () => {
   const mockUserId = 'test-user-123';
   const mockChatId = 'test-chat-456';
 
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
-    
-    // Mock navigator.onLine
-    Object.defineProperty(navigator, 'onLine', {
-      writable: true,
-      value: true,
-    });
-
-    // Simulate successful operations
-    mockIDBRequest.onsuccess = () => {
-      mockIDBRequest.result = [];
-    };
-    mockOpenRequest.onsuccess = () => {
-      mockOpenRequest.result = mockDatabase;
-    };
+    Object.defineProperty(navigator, 'onLine', { configurable: true, writable: true, value: true });
+    await offlineDataLayer.clearCache();
+    jest.mocked(fetchThreads).mockResolvedValue([
+      { id: mockChatId, title: 'From server', messages: [], createdAt: 123 },
+    ]);
   });
 
   describe('End-to-End Offline Workflow', () => {
@@ -279,6 +228,7 @@ describe('Offline Functionality Integration Tests', () => {
     it('should efficiently handle large numbers of queued actions', async () => {
       const startTime = Date.now();
 
+      Object.assign(navigator, { onLine: false });
       // Queue many actions
       const promises = [];
       for (let i = 0; i < 100; i++) {

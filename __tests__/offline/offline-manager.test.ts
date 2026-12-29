@@ -1,51 +1,9 @@
-/**
- * @jest-environment jsdom
- */
-
+import './indexeddb-fixture';
 import { offlineManager } from '@/lib/offline/manager';
 import { offlineStorage } from '@/lib/offline/storage';
 import type { ChatMessage } from '@/lib/types';
 
-// Mock IndexedDB
-const mockIDBRequest = {
-  result: null,
-  error: null,
-  onsuccess: null as any,
-  onerror: null as any,
-};
-
-const mockIDBTransaction = {
-  objectStore: jest.fn(() => ({
-    put: jest.fn(() => mockIDBRequest),
-    get: jest.fn(() => mockIDBRequest),
-    getAll: jest.fn(() => mockIDBRequest),
-    delete: jest.fn(() => mockIDBRequest),
-    clear: jest.fn(() => mockIDBRequest),
-    createIndex: jest.fn(),
-  })),
-};
-
-const mockIDBDatabase = {
-  transaction: jest.fn(() => mockIDBTransaction),
-  objectStoreNames: {
-    contains: jest.fn(() => false),
-  },
-  createObjectStore: jest.fn(() => ({
-    createIndex: jest.fn(),
-  })),
-};
-
-const mockIDBOpenRequest = {
-  ...mockIDBRequest,
-  onupgradeneeded: null as any,
-};
-
-// Mock IndexedDB
-Object.defineProperty(window, 'indexedDB', {
-  value: {
-    open: jest.fn(() => mockIDBOpenRequest),
-  },
-});
+jest.mock('@/lib/db', () => ({ addMessage: jest.fn(), createThread: jest.fn() }));
 
 // Mock navigator.onLine
 Object.defineProperty(navigator, 'onLine', {
@@ -60,26 +18,11 @@ Object.defineProperty(navigator, 'storage', {
   },
 });
 
-// Mock window events
-const mockAddEventListener = jest.fn();
-const mockRemoveEventListener = jest.fn();
-Object.defineProperty(window, 'addEventListener', { value: mockAddEventListener });
-Object.defineProperty(window, 'removeEventListener', { value: mockRemoveEventListener });
-
 describe('OfflineManager', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
-    // Reset navigator.onLine
-    (navigator as any).onLine = true;
-    
-    // Simulate successful IndexedDB operations
-    mockIDBOpenRequest.onsuccess = () => {
-      mockIDBOpenRequest.result = mockIDBDatabase;
-    };
-    
-    mockIDBRequest.onsuccess = () => {
-      mockIDBRequest.result = [];
-    };
+    Object.assign(navigator, { onLine: true });
+    await offlineManager.clearOfflineData();
   });
 
   describe('Online/Offline Detection', () => {
@@ -92,9 +35,13 @@ describe('OfflineManager', () => {
       expect(offlineManager.isOnline()).toBe(false);
     });
 
-    it('should register event listeners for online/offline events', () => {
-      expect(mockAddEventListener).toHaveBeenCalledWith('online', expect.any(Function));
-      expect(mockAddEventListener).toHaveBeenCalledWith('offline', expect.any(Function));
+    it('should register event listeners for online/offline events', async () => {
+      Object.assign(navigator, { onLine: false });
+      window.dispatchEvent(new Event('offline'));
+      await expect(offlineManager.getStatus()).resolves.toMatchObject({ isOnline: false });
+      Object.assign(navigator, { onLine: true });
+      window.dispatchEvent(new Event('online'));
+      await expect(offlineManager.getStatus()).resolves.toMatchObject({ isOnline: true });
     });
   });
 
@@ -124,6 +71,7 @@ describe('OfflineManager', () => {
   });
 
   describe('Action Queuing', () => {
+    beforeEach(() => { Object.assign(navigator, { onLine: false }); });
     it('should queue actions when offline', async () => {
       const testMessage: ChatMessage = {
         role: 'user',

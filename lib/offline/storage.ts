@@ -1,28 +1,31 @@
 // IndexedDB storage for offline functionality
-import type { ChatThread } from '@/lib/types';
 import type { OfflineQueueItem, CachedConversation } from './types';
 
+// Keep the original database name so existing conversations and queue entries survive upgrades.
 const DB_NAME = 'OpenFiestaOffline';
 const DB_VERSION = 1;
 const CONVERSATIONS_STORE = 'conversations';
 const QUEUE_STORE = 'offlineQueue';
 
-class OfflineStorage {
+export class OfflineStorage {
   private db: IDBDatabase | null = null;
 
+  private opening: Promise<void> | null = null;
+
   async init(): Promise<void> {
-    // Check if we're in a browser environment with IndexedDB support
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      console.warn('IndexedDB not available, offline storage disabled');
-      return;
-    }
+    if (this.db || typeof window === 'undefined' || !window.indexedDB) return;
+    if (this.opening) return this.opening;
 
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
-
+    this.opening = new Promise<void>((resolve, reject) => {
+      const request = window.indexedDB.open(DB_NAME, DB_VERSION);
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
-        this.db = request.result;
+        const db = request.result;
+        this.db = db;
+        db.onversionchange = db.onclose = () => {
+          if (this.db === db) this.db = null;
+          db.close();
+        };
         resolve();
       };
 
@@ -44,153 +47,77 @@ class OfflineStorage {
           queueStore.createIndex('type', 'type', { unique: false });
         }
       };
+    }).finally(() => {
+      this.opening = null;
+    });
+    return this.opening;
+  }
+
+  private async transact<T>(
+    storeName: string,
+    mode: IDBTransactionMode,
+    operation: (store: IDBObjectStore) => IDBRequest<T>,
+    unavailable?: () => T
+  ): Promise<T> {
+    await this.init();
+    const db = this.db;
+    if (!db) {
+      if (unavailable) return unavailable();
+      throw new Error('IndexedDB unavailable. Offline action was not saved.');
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(storeName, mode);
+      const request = operation(tx.objectStore(storeName));
+      // A successful request can still be rolled back before the transaction commits.
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error ?? new Error('Offline transaction aborted'));
     });
   }
 
   async storeConversation(conversation: CachedConversation): Promise<void> {
-    if (!this.db) {
-      console.warn('Database not available, skipping conversation storage');
-      return;
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([CONVERSATIONS_STORE], 'readwrite');
-      const store = transaction.objectStore(CONVERSATIONS_STORE);
-      const request = store.put(conversation);
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
-    });
+    await this.transact(CONVERSATIONS_STORE, 'readwrite', store => store.put(conversation), () => conversation.id);
   }
 
   async getConversation(id: string): Promise<CachedConversation | null> {
-    if (!this.db) {
-      return null;
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([CONVERSATIONS_STORE], 'readonly');
-      const store = transaction.objectStore(CONVERSATIONS_STORE);
-      const request = store.get(id);
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result || null);
-    });
+    const item = await this.transact(CONVERSATIONS_STORE, 'readonly', store => store.get(id), () => null);
+    return item ?? null;
   }
 
   async getAllConversations(): Promise<CachedConversation[]> {
-    if (!this.db) {
-      return [];
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([CONVERSATIONS_STORE], 'readonly');
-      const store = transaction.objectStore(CONVERSATIONS_STORE);
-      const request = store.getAll();
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result || []);
-    });
+    return this.transact(CONVERSATIONS_STORE, 'readonly', store => store.getAll(), () => []);
   }
 
   async deleteConversation(id: string): Promise<void> {
-    if (!this.db) {
-      return;
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([CONVERSATIONS_STORE], 'readwrite');
-      const store = transaction.objectStore(CONVERSATIONS_STORE);
-      const request = store.delete(id);
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
-    });
+    await this.transact(CONVERSATIONS_STORE, 'readwrite', store => store.delete(id), () => undefined);
   }
 
   async addToQueue(action: OfflineQueueItem): Promise<void> {
-    if (!this.db) {
-      return;
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([QUEUE_STORE], 'readwrite');
-      const store = transaction.objectStore(QUEUE_STORE);
-      const request = store.put(action);
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
-    });
+    await this.transact(QUEUE_STORE, 'readwrite', store => store.add(action));
   }
 
   async getQueuedActions(): Promise<OfflineQueueItem[]> {
-    if (!this.db) {
-      return [];
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([QUEUE_STORE], 'readonly');
-      const store = transaction.objectStore(QUEUE_STORE);
-      const index = store.index('timestamp');
-      const request = index.getAll();
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result || []);
-    });
+    return this.transact(QUEUE_STORE, 'readonly', store => store.index('timestamp').getAll(), () => []);
   }
 
   async updateQueueItem(action: OfflineQueueItem): Promise<void> {
-    if (!this.db) {
-      return;
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([QUEUE_STORE], 'readwrite');
-      const store = transaction.objectStore(QUEUE_STORE);
-      const request = store.put(action);
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
-    });
+    await this.transact(QUEUE_STORE, 'readwrite', store => store.put(action));
   }
 
   async removeFromQueue(actionId: string): Promise<void> {
-    if (!this.db) {
-      return;
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([QUEUE_STORE], 'readwrite');
-      const store = transaction.objectStore(QUEUE_STORE);
-      const request = store.delete(actionId);
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
-    });
+    await this.transact(QUEUE_STORE, 'readwrite', store => store.delete(actionId));
   }
 
   async clearQueue(): Promise<void> {
-    if (!this.db) {
-      return;
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([QUEUE_STORE], 'readwrite');
-      const store = transaction.objectStore(QUEUE_STORE);
-      const request = store.clear();
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
-    });
+    await this.transact(QUEUE_STORE, 'readwrite', store => store.clear(), () => undefined);
   }
 
   async getStorageUsage(): Promise<{ used: number; quota: number }> {
-    if ('storage' in navigator && 'estimate' in navigator.storage) {
-      const estimate = await navigator.storage.estimate();
-      return {
-        used: estimate.usage || 0,
-        quota: estimate.quota || 0
-      };
+    try {
+      const estimate = typeof navigator !== 'undefined' && await navigator.storage?.estimate?.();
+      if (estimate) return { used: estimate.usage ?? 0, quota: estimate.quota ?? 0 };
+    } catch {
+      // Some browsers expose the API but restrict estimates in private contexts.
     }
     return { used: 0, quota: 0 };
   }

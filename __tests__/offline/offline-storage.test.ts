@@ -1,313 +1,148 @@
-/**
- * @jest-environment jsdom
- */
-
-import { offlineStorage } from '@/lib/offline/storage';
+import './indexeddb-fixture';
+import { IDBFactory } from 'fake-indexeddb';
+import { OfflineStorage } from '@/lib/offline/storage';
 import type { CachedConversation, OfflineQueueItem } from '@/lib/offline/types';
 
-// Create a more complete IndexedDB mock
-class MockIDBRequest {
-  result: any = null;
-  error: any = null;
-  onsuccess: ((event: any) => void) | null = null;
-  onerror: ((event: any) => void) | null = null;
-
-  constructor(result?: any) {
-    this.result = result;
-    // Simulate async completion
-    setTimeout(() => {
-      if (this.onsuccess) {
-        this.onsuccess({ target: this });
-      }
-    }, 0);
-  }
-}
-
-const mockObjectStore = {
-  put: jest.fn(() => new MockIDBRequest()),
-  get: jest.fn(() => new MockIDBRequest()),
-  getAll: jest.fn(() => new MockIDBRequest([])),
-  delete: jest.fn(() => new MockIDBRequest()),
-  clear: jest.fn(() => new MockIDBRequest()),
-  createIndex: jest.fn(),
-  index: jest.fn(() => ({
-    getAll: jest.fn(() => new MockIDBRequest([])),
-  })),
+const conversation: CachedConversation = {
+  id: 'chat',
+  thread: { id: 'chat', title: 'Ideas', messages: [], createdAt: 1 },
+  lastModified: 2,
+  syncStatus: 'synced',
 };
 
-const mockIDBTransaction = {
-  objectStore: jest.fn(() => mockObjectStore),
+const action: OfflineQueueItem = {
+  id: 'job', type: 'UPDATE_TITLE', timestamp: 5, userId: 'me', threadId: 'chat',
+  payload: { chatId: 'chat', title: 'Revised' }, status: 'pending', retryCount: 0, maxRetries: 3,
 };
-
-const mockIDBDatabase = {
-  transaction: jest.fn(() => mockIDBTransaction),
-  objectStoreNames: {
-    contains: jest.fn(() => false),
-  },
-  createObjectStore: jest.fn(() => mockObjectStore),
-};
-
-class MockIDBOpenRequest extends MockIDBRequest {
-  onupgradeneeded: ((event: any) => void) | null = null;
-
-  constructor() {
-    super(mockIDBDatabase);
-  }
-}
-
-// Mock IndexedDB
-const mockIndexedDB = {
-  open: jest.fn(() => new MockIDBOpenRequest()),
-};
-
-Object.defineProperty(window, 'indexedDB', {
-  value: mockIndexedDB,
-  writable: true,
-});
-
-// Mock navigator.storage
-Object.defineProperty(navigator, 'storage', {
-  value: {
-    estimate: jest.fn(() => Promise.resolve({ usage: 1000, quota: 10000 })),
-  },
-  writable: true,
-});
 
 describe('OfflineStorage', () => {
+  let storage: OfflineStorage;
+
   beforeEach(() => {
-    jest.clearAllMocks();
+    Object.defineProperty(window, 'indexedDB', { configurable: true, value: new IDBFactory() });
+    Object.defineProperty(navigator, 'storage', { configurable: true, value: undefined });
+    storage = new OfflineStorage();
   });
 
-  describe('Initialization', () => {
-    it('should initialize the database', async () => {
-      await offlineStorage.init();
-      
-      expect(mockIndexedDB.open).toHaveBeenCalledWith('OpenFiestaOffline', 1);
-    });
+  afterEach(() => jest.restoreAllMocks());
 
-    it('should create object stores on upgrade', async () => {
-      await offlineStorage.init();
-      
-      // Verify that the upgrade handler would create stores
-      expect(mockIndexedDB.open).toHaveBeenCalled();
-    });
+  it('shares a single open request while the first writes are waiting', async () => {
+    const open = jest.spyOn(indexedDB, 'open');
+    await Promise.all([storage.init(), storage.addToQueue(action), storage.storeConversation(conversation)]);
+    await storage.init();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith('OpenFiestaOffline', 1);
   });
 
-  describe('Conversation Storage', () => {
-    beforeEach(async () => {
-      await offlineStorage.init();
-    });
-
-    it('should store a conversation', async () => {
-      const conversation: CachedConversation = {
-        id: 'test-conversation',
-        thread: {
-          id: 'test-conversation',
-          title: 'Test Conversation',
-          messages: [],
-          createdAt: Date.now(),
-        },
-        lastModified: Date.now(),
-        syncStatus: 'synced',
-      };
-
-      mockIDBRequest.onsuccess = () => {
-        mockIDBRequest.result = conversation;
-      };
-
-      await offlineStorage.storeConversation(conversation);
-      
-      expect(mockObjectStore.put).toHaveBeenCalledWith(conversation);
-    });
-
-    it('should retrieve a conversation', async () => {
-      const conversationId = 'test-conversation';
-      const expectedConversation: CachedConversation = {
-        id: conversationId,
-        thread: {
-          id: conversationId,
-          title: 'Test Conversation',
-          messages: [],
-          createdAt: Date.now(),
-        },
-        lastModified: Date.now(),
-        syncStatus: 'synced',
-      };
-
-      mockIDBRequest.onsuccess = () => {
-        mockIDBRequest.result = expectedConversation;
-      };
-
-      const result = await offlineStorage.getConversation(conversationId);
-      
-      expect(mockObjectStore.get).toHaveBeenCalledWith(conversationId);
-      expect(result).toEqual(expectedConversation);
-    });
-
-    it('should return null for non-existent conversation', async () => {
-      mockIDBRequest.onsuccess = () => {
-        mockIDBRequest.result = undefined;
-      };
-
-      const result = await offlineStorage.getConversation('non-existent');
-      
-      expect(result).toBeNull();
-    });
-
-    it('should retrieve all conversations', async () => {
-      const conversations: CachedConversation[] = [
-        {
-          id: 'conv1',
-          thread: { id: 'conv1', title: 'Conv 1', messages: [], createdAt: Date.now() },
-          lastModified: Date.now(),
-          syncStatus: 'synced',
-        },
-        {
-          id: 'conv2',
-          thread: { id: 'conv2', title: 'Conv 2', messages: [], createdAt: Date.now() },
-          lastModified: Date.now(),
-          syncStatus: 'pending',
-        },
-      ];
-
-      mockIDBRequest.onsuccess = () => {
-        mockIDBRequest.result = conversations;
-      };
-
-      const result = await offlineStorage.getAllConversations();
-      
-      expect(mockObjectStore.getAll).toHaveBeenCalled();
-      expect(result).toEqual(conversations);
-    });
-
-    it('should delete a conversation', async () => {
-      const conversationId = 'test-conversation';
-
-      await offlineStorage.deleteConversation(conversationId);
-      
-      expect(mockObjectStore.delete).toHaveBeenCalledWith(conversationId);
-    });
+  it('creates both stores on upgrade and persists data across connections', async () => {
+    await storage.addToQueue(action);
+    await storage.storeConversation(conversation);
+    const other = new OfflineStorage();
+    await expect(other.getConversation('chat')).resolves.toEqual(conversation);
+    await expect(other.getQueuedActions()).resolves.toEqual([action]);
   });
 
-  describe('Queue Management', () => {
-    beforeEach(async () => {
-      await offlineStorage.init();
-    });
-
-    it('should add action to queue', async () => {
-      const queueItem: OfflineQueueItem = {
-        id: 'test-action',
-        type: 'SEND_MESSAGE',
-        payload: { chatId: 'test', message: { role: 'user', content: 'test', ts: Date.now() } },
-        timestamp: Date.now(),
-        retryCount: 0,
-        maxRetries: 3,
-        status: 'pending',
-      };
-
-      await offlineStorage.addToQueue(queueItem);
-      
-      expect(mockObjectStore.put).toHaveBeenCalledWith(queueItem);
-    });
-
-    it('should retrieve queued actions', async () => {
-      const queueItems: OfflineQueueItem[] = [
-        {
-          id: 'action1',
-          type: 'SEND_MESSAGE',
-          payload: {},
-          timestamp: Date.now(),
-          retryCount: 0,
-          maxRetries: 3,
-          status: 'pending',
-        },
-      ];
-
-      mockIDBRequest.onsuccess = () => {
-        mockIDBRequest.result = queueItems;
-      };
-
-      const result = await offlineStorage.getQueuedActions();
-      
-      expect(result).toEqual(queueItems);
-    });
-
-    it('should update queue item', async () => {
-      const queueItem: OfflineQueueItem = {
-        id: 'test-action',
-        type: 'SEND_MESSAGE',
-        payload: {},
-        timestamp: Date.now(),
-        retryCount: 1,
-        maxRetries: 3,
-        status: 'failed',
-        error: 'Network error',
-      };
-
-      await offlineStorage.updateQueueItem(queueItem);
-      
-      expect(mockObjectStore.put).toHaveBeenCalledWith(queueItem);
-    });
-
-    it('should remove action from queue', async () => {
-      const actionId = 'test-action';
-
-      await offlineStorage.removeFromQueue(actionId);
-      
-      expect(mockObjectStore.delete).toHaveBeenCalledWith(actionId);
-    });
-
-    it('should clear entire queue', async () => {
-      await offlineStorage.clearQueue();
-      
-      expect(mockObjectStore.clear).toHaveBeenCalled();
-    });
+  it('retries initialization after an open error', async () => {
+    jest.spyOn(indexedDB, 'open').mockImplementationOnce(() => { throw new Error('open failed'); });
+    await expect(storage.init()).rejects.toThrow('open failed');
+    await expect(storage.getQueuedActions()).resolves.toEqual([]);
   });
 
-  describe('Storage Usage', () => {
-    it('should return storage usage when supported', async () => {
-      const usage = await offlineStorage.getStorageUsage();
-      
-      expect(usage).toEqual({ used: 1000, quota: 10000 });
-      expect(navigator.storage.estimate).toHaveBeenCalled();
-    });
-
-    it('should return zero usage when not supported', async () => {
-      // Mock unsupported storage API
-      Object.defineProperty(navigator, 'storage', {
-        value: undefined,
-      });
-
-      const usage = await offlineStorage.getStorageUsage();
-      
-      expect(usage).toEqual({ used: 0, quota: 0 });
-    });
+  it('does not acknowledge a queue entry when storage is unavailable', async () => {
+    Object.defineProperty(window, 'indexedDB', { value: undefined });
+    await expect(storage.getQueuedActions()).resolves.toEqual([]);
+    await expect(storage.getAllConversations()).resolves.toEqual([]);
+    await expect(storage.addToQueue(action)).rejects.toThrow('not saved');
   });
 
-  describe('Error Handling', () => {
-    it('should handle database initialization errors', async () => {
-      mockIDBOpenRequest.onerror = () => {
-        mockIDBOpenRequest.error = new Error('Database error');
-      };
-
-      await expect(offlineStorage.init()).rejects.toThrow();
+  it('rejects an aborted transaction even after the write request succeeds', async () => {
+    const add = IDBObjectStore.prototype.add;
+    jest.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(function (this: IDBObjectStore, item) {
+      const request = add.call(this, item);
+      request.onsuccess = () => this.transaction.abort();
+      return request;
     });
+    await expect(storage.addToQueue(action)).rejects.toThrow('aborted');
+    await expect(storage.getQueuedActions()).resolves.toEqual([]);
+  });
 
-    it('should handle storage operation errors', async () => {
-      await offlineStorage.init();
-      
-      mockIDBRequest.onerror = () => {
-        mockIDBRequest.error = new Error('Storage error');
-      };
+  it('stores a snapshot of the conversation', async () => {
+    const input = { ...conversation };
+    await storage.storeConversation(input);
+    input.lastModified++;
+    await expect(storage.getConversation('chat')).resolves.toEqual(conversation);
+  });
 
-      const conversation: CachedConversation = {
-        id: 'test',
-        thread: { id: 'test', title: 'Test', messages: [], createdAt: Date.now() },
-        lastModified: Date.now(),
-        syncStatus: 'synced',
-      };
+  it('replaces an existing conversation by id', async () => {
+    await storage.storeConversation(conversation);
+    const changed = { ...conversation, lastModified: 23 };
+    await storage.storeConversation(changed);
+    await expect(storage.getConversation('chat')).resolves.toEqual(changed);
+  });
 
-      await expect(offlineStorage.storeConversation(conversation)).rejects.toThrow();
-    });
+  it('returns null for a missing conversation', async () => {
+    await expect(storage.getConversation('missing')).resolves.toBeNull();
+  });
+
+  it('lists all conversations', async () => {
+    const second = { ...conversation, id: 'other', thread: { ...conversation.thread, id: 'other' } };
+    await storage.storeConversation(conversation);
+    await storage.storeConversation(second);
+    await expect(storage.getAllConversations()).resolves.toEqual([conversation, second]);
+  });
+
+  it('deletes a cached conversation', async () => {
+    await storage.storeConversation(conversation);
+    await storage.deleteConversation('chat');
+    await expect(storage.getConversation('chat')).resolves.toBeNull();
+  });
+
+  it('reports a duplicate queue id without overwriting the existing action', async () => {
+    await storage.addToQueue(action);
+    await expect(storage.addToQueue({ ...action, timestamp: 10 })).rejects.toMatchObject({ name: 'ConstraintError' });
+    await expect(storage.getQueuedActions()).resolves.toEqual([action]);
+  });
+
+  it('reads the queue in timestamp order instead of key order', async () => {
+    const earlier = { ...action, id: 'z', timestamp: 1 };
+    await storage.addToQueue(action);
+    await storage.addToQueue(earlier);
+    await expect(storage.getQueuedActions()).resolves.toEqual([earlier, action]);
+  });
+
+  it('persists retry updates', async () => {
+    await storage.addToQueue(action);
+    const retried = { ...action, retryCount: 1 };
+    await storage.updateQueueItem(retried);
+    await expect(storage.getQueuedActions()).resolves.toEqual([retried]);
+  });
+
+  it('removes only the requested action', async () => {
+    await storage.addToQueue(action);
+    await storage.addToQueue({ ...action, id: 'another' });
+    await storage.removeFromQueue('another');
+    await expect(storage.getQueuedActions()).resolves.toEqual([action]);
+  });
+
+  it('clears the queue without clearing chats', async () => {
+    await storage.storeConversation(conversation);
+    await storage.addToQueue(action);
+    await storage.clearQueue();
+    await expect(storage.getQueuedActions()).resolves.toEqual([]);
+    await expect(storage.getConversation('chat')).resolves.toEqual(conversation);
+  });
+
+  it('reads storage usage when supported', async () => {
+    Object.defineProperty(navigator, 'storage', { value: { estimate: async () => ({ usage: 9, quota: 20 }) } });
+    await expect(storage.getStorageUsage()).resolves.toEqual({ used: 9, quota: 20 });
+  });
+
+  it('handles an unavailable estimate', async () => {
+    await expect(storage.getStorageUsage()).resolves.toEqual({ used: 0, quota: 0 });
+  });
+
+  it('handles a rejected estimate', async () => {
+    Object.defineProperty(navigator, 'storage', { value: { estimate: async () => { throw new Error('denied'); } } });
+    await expect(storage.getStorageUsage()).resolves.toEqual({ used: 0, quota: 0 });
   });
 });
