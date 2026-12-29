@@ -15,36 +15,28 @@ class OfflineDataLayerImpl implements OfflineDataLayer {
   private lastSyncTimes = new Map<string, Date>();
   private readonly STALE_THRESHOLD = 5 * 60 * 1000; // 5 minutes
 
+  private async refreshThreads(userId: string): Promise<ChatThread[]> {
+    const threads = await fetchThreads(userId);
+    for (const thread of threads) {
+      await offlineManager.cacheConversation(thread);
+    }
+    this.lastSyncTimes.set(userId, new Date(Date.now()));
+    return threads;
+  }
+
   async loadThreads(userId: string, forceRefresh = false): Promise<ChatThread[]> {
+    if (!offlineManager.isOnline()) return offlineManager.getCachedConversations();
+
+    if (!forceRefresh && !(await this.isDataStale(userId))) {
+      const cached = await offlineManager.getCachedConversations();
+      if (cached.length > 0) return cached;
+    }
+
     try {
-      if (offlineManager.isOnline() && (forceRefresh || await this.isDataStale(userId))) {
-        // Online and data is stale: fetch from server and cache
-        const serverThreads = await fetchThreads(userId);
-        
-        // Cache all threads locally
-        for (const thread of serverThreads) {
-          await offlineManager.cacheConversation(thread);
-        }
-        
-        this.lastSyncTimes.set(userId, new Date());
-        return serverThreads;
-      } else {
-        // Offline or data is fresh: use cached data
-        const cachedThreads = await offlineManager.getCachedConversations();
-        
-        // If no cached data and we're online, fetch from server
-        if (cachedThreads.length === 0 && offlineManager.isOnline()) {
-          return this.loadThreads(userId, true);
-        }
-        
-        return cachedThreads;
-      }
+      return await this.refreshThreads(userId);
     } catch (error) {
-      console.error('Error loading threads:', error);
-      
-      // Fallback to cached data
-      const cachedThreads = await offlineManager.getCachedConversations();
-      return cachedThreads;
+      console.error('Error refreshing threads:', error);
+      return offlineManager.getCachedConversations();
     }
   }
 
@@ -75,18 +67,9 @@ class OfflineDataLayerImpl implements OfflineDataLayer {
       throw new Error('Cannot sync while offline');
     }
 
-    try {
-      // Sync queued actions first
-      await offlineManager.syncQueuedActions();
-      
-      // Then refresh data from server
-      await this.loadThreads(userId, true);
-      
-      this.lastSyncTimes.set(userId, new Date());
-    } catch (error) {
-      console.error('Error syncing with server:', error);
-      throw error;
-    }
+    await offlineManager.syncQueuedActions();
+    // Unlike loading the inbox, an explicit sync must report refresh failures.
+    await this.refreshThreads(userId);
   }
 
   async isDataStale(userId: string): Promise<boolean> {
@@ -95,9 +78,8 @@ class OfflineDataLayerImpl implements OfflineDataLayer {
       return true; // No sync time recorded, consider stale
     }
     
-    const now = new Date();
-    const timeSinceSync = now.getTime() - lastSync.getTime();
-    return timeSinceSync > this.STALE_THRESHOLD;
+    const age = Date.now() - lastSync.getTime();
+    return age < 0 || age >= this.STALE_THRESHOLD;
   }
 
   async getLastSyncTime(): Promise<Date | null> {

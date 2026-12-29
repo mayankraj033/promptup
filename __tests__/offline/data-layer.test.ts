@@ -36,7 +36,10 @@ describe('OfflineDataLayer', () => {
     },
   ];
 
-  beforeEach(() => {
+  afterEach(() => jest.restoreAllMocks());
+
+  beforeEach(async () => {
+    await offlineDataLayer.clearCache();
     jest.clearAllMocks();
     
     // Default mock implementations
@@ -130,6 +133,18 @@ describe('OfflineDataLayer', () => {
       await expect(offlineDataLayer.syncWithServer(mockUserId)).rejects.toThrow('Cannot sync while offline');
     });
 
+    it('keeps the last successful sync time when a server refresh fails', async () => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+      await offlineDataLayer.syncWithServer(mockUserId);
+      clock.mockReturnValue(301000);
+      mockFetchThreads.mockRejectedValue(new Error('Network error'));
+
+      await expect(offlineDataLayer.syncWithServer(mockUserId)).rejects.toThrow('Network error');
+      await expect(offlineDataLayer.getLastSyncTime()).resolves.toEqual(new Date(1000));
+      await expect(offlineDataLayer.loadThreads(mockUserId)).resolves.toEqual(mockThreads);
+      await expect(offlineDataLayer.isDataStale(mockUserId)).resolves.toBe(true);
+    });
+
     it('should handle sync errors', async () => {
       mockOfflineManager.syncQueuedActions.mockRejectedValue(new Error('Sync failed'));
       
@@ -138,25 +153,16 @@ describe('OfflineDataLayer', () => {
   });
 
   describe('isDataStale', () => {
-    it('should return true for stale data', async () => {
-      // Mock online status and successful fetch
-      mockOfflineManager.isOnline.mockReturnValue(true);
-      mockFetchThreads.mockResolvedValue([mockThread]);
-      
-      // First load to set sync time
+    it.each([
+      [299999, false],
+      [300000, true],
+      [360000, true],
+      [-1, true],
+    ] as const)('checks freshness after a clock change of %i ms', async (elapsed, stale) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
       await offlineDataLayer.loadThreads(mockUserId, true);
-      
-      // Mock time passage (more than 5 minutes)
-      const originalNow = Date.now;
-      const futureTime = Date.now() + 6 * 60 * 1000;
-      Date.now = jest.fn(() => futureTime);
-      
-      const isStale = await offlineDataLayer.isDataStale(mockUserId);
-      
-      expect(isStale).toBe(true);
-      
-      // Restore Date.now
-      Date.now = originalNow;
+      clock.mockReturnValue(1000 + elapsed);
+      await expect(offlineDataLayer.isDataStale(mockUserId)).resolves.toBe(stale);
     });
 
     it('should return false for fresh data', async () => {
