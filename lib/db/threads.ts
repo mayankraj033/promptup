@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/db/client'
+import { insertOwnedRow } from './insertOwnedRow'
 import type { ChatMessage, ChatThread } from '@/lib/types'
 
 // Map DB rows to UI types
@@ -52,6 +53,8 @@ export async function fetchThreads(userId: string): Promise<ChatThread[]> {
 }
 
 export async function createThread(params: {
+  id?: string
+  initialMessageId?: string
   userId: string
   title?: string
   projectId?: string | null
@@ -60,36 +63,26 @@ export async function createThread(params: {
 }): Promise<ChatThread> {
   const { userId, title, projectId, pageType = 'home', initialMessage } = params
 
-  const { data: chat, error } = await supabase
-    .from('chats')
-    .insert({
-      owner_id: userId,
-      project_id: projectId ?? null,
-      title: title ?? 'New Chat',
-      page_type: pageType,
-    })
-    .select('*')
-    .single()
+  const chat = await insertOwnedRow('chats', {
+    owner_id: userId,
+    project_id: projectId ?? null,
+    title: title ?? 'New Chat',
+    page_type: pageType,
+  }, params.id)
 
-  if (error) throw error
-
-  let messages: any[] = []
+  const messages = []
   if (initialMessage) {
-    const { data: msg, error: msgErr } = await supabase
-      .from('messages')
-      .insert({
-        chat_id: chat.id,
-        owner_id: userId,
-        role: initialMessage.role,
-        content: initialMessage.content,
-        model: initialMessage.modelId ?? null,
-        content_json: null,
-        metadata: null,
-      })
-      .select('*')
-      .single()
-    if (msgErr) throw msgErr
-    messages = [msg]
+    const msg = await insertOwnedRow('messages', {
+      chat_id: chat.id,
+      owner_id: userId,
+      role: initialMessage.role,
+      content: initialMessage.content,
+      model: initialMessage.modelId ?? null,
+      content_json: null,
+      metadata: null,
+      ...(initialMessage.ts ? { created_at: new Date(initialMessage.ts).toISOString() } : {}),
+    }, params.initialMessageId)
+    messages.push(msg)
   }
 
   return mapChatRowToThread(chat, messages)

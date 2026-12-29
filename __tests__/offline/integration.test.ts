@@ -1,5 +1,7 @@
 import './indexeddb-fixture';
-import { fetchThreads } from '@/lib/db/threads';
+import { addMessage } from '@/lib/db/messages';
+import { offlineStorage } from '@/lib/offline/storage';
+import { createThread, fetchThreads, updateThreadTitle } from '@/lib/db/threads';
 import { offlineManager } from '@/lib/offline/manager';
 import { offlineDataLayer } from '@/lib/offline/dataLayer';
 import { offlineChatActions } from '@/lib/offline/chatActionsOffline';
@@ -14,6 +16,8 @@ describe('Offline Functionality Integration Tests', () => {
   const mockUserId = 'test-user-123';
   const mockChatId = 'test-chat-456';
 
+  afterEach(() => jest.restoreAllMocks());
+
   beforeEach(async () => {
     jest.clearAllMocks();
     Object.defineProperty(navigator, 'onLine', { configurable: true, writable: true, value: true });
@@ -26,7 +30,7 @@ describe('Offline Functionality Integration Tests', () => {
   describe('End-to-End Offline Workflow', () => {
     it('should handle complete offline message sending workflow', async () => {
       // Simulate going offline
-      (navigator as any).onLine = false;
+      Object.assign(navigator, { onLine: false });
 
       const testMessage: ChatMessage = {
         role: 'user',
@@ -49,18 +53,21 @@ describe('Offline Functionality Integration Tests', () => {
       expect(status.queuedActionsCount).toBeGreaterThan(0);
 
       // Simulate coming back online
-      (navigator as any).onLine = true;
+      Object.assign(navigator, { onLine: true });
 
       // Trigger sync
       await offlineManager.syncQueuedActions();
 
-      // Verify sync completed (in a real test, we'd check the database)
-      expect(true).toBe(true); // Placeholder assertion
+      expect(addMessage).toHaveBeenCalledTimes(1);
+      expect(addMessage).toHaveBeenCalledWith({
+        id: expect.any(String), userId: mockUserId, chatId: mockChatId, message: testMessage,
+      });
+      await expect(offlineStorage.getQueuedActions()).resolves.toEqual([]);
     });
 
     it('should handle thread creation and message sending offline', async () => {
       // Go offline
-      (navigator as any).onLine = false;
+      Object.assign(navigator, { onLine: false });
 
       // Create thread offline
       const newThread = await offlineChatActions.createThread(
@@ -90,12 +97,48 @@ describe('Offline Functionality Integration Tests', () => {
 
       // Verify actions were queued
       const status = await offlineManager.getStatus();
-      expect(status.queuedActionsCount).toBeGreaterThan(0);
+      expect(status.queuedActionsCount).toBe(2);
+      expect(mockUpdateUI).toHaveBeenCalledWith({ ...newThread, messages: [testMessage] });
+
+      const [creation, send] = await offlineStorage.getQueuedActions();
+      Object.assign(navigator, { onLine: true });
+      await offlineManager.syncQueuedActions();
+      expect(createThread).toHaveBeenCalledWith(expect.objectContaining({
+        id: newThread.id, initialMessageId: creation.id,
+      }));
+      expect(addMessage).toHaveBeenCalledWith({
+        id: send.id, userId: mockUserId, chatId: newThread.id, message: testMessage,
+      });
+      expect(jest.mocked(createThread).mock.invocationCallOrder[0])
+        .toBeLessThan(jest.mocked(addMessage).mock.invocationCallOrder[0]);
+    });
+
+    it('lets independent chats sync while a failed creation waits for a retry', async () => {
+      Object.assign(navigator, { onLine: false });
+      const { thread } = await offlineManager.createThreadOffline(mockUserId, 'Local draft');
+      const message: ChatMessage = { role: 'user', content: 'hello', ts: 10 };
+      await offlineManager.sendMessageOffline(mockUserId, thread.id, message);
+      await offlineManager.sendMessageOffline(mockUserId, mockChatId, message);
+
+      jest.mocked(createThread).mockRejectedValueOnce(new Error('Server unavailable'));
+      Object.assign(navigator, { onLine: true });
+      await offlineManager.syncQueuedActions();
+      expect(addMessage).toHaveBeenCalledTimes(1);
+      expect(addMessage).toHaveBeenCalledWith(expect.objectContaining({ chatId: mockChatId }));
+      await expect(offlineStorage.getQueuedActions()).resolves.toMatchObject([
+        { type: 'CREATE_THREAD', retryCount: 1 },
+        { type: 'SEND_MESSAGE', retryCount: 0 },
+      ]);
+
+      await offlineManager.syncQueuedActions();
+      expect(addMessage).toHaveBeenLastCalledWith(expect.objectContaining({ chatId: thread.id }));
+      await expect(offlineStorage.getQueuedActions()).resolves.toEqual([]);
     });
 
     it('should handle data synchronization after reconnection', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(123456789);
       // Start offline
-      (navigator as any).onLine = false;
+      Object.assign(navigator, { onLine: false });
 
       // Perform multiple offline actions
       const thread = await offlineChatActions.createThread(
@@ -133,12 +176,15 @@ describe('Offline Functionality Integration Tests', () => {
       expect(statusBeforeSync.queuedActionsCount).toBeGreaterThan(3);
 
       // Come back online and sync
-      (navigator as any).onLine = true;
+      Object.assign(navigator, { onLine: true });
       await offlineManager.syncQueuedActions();
 
       // Verify sync completed
       const statusAfterSync = await offlineManager.getStatus();
       expect(statusAfterSync.syncInProgress).toBe(false);
+      expect(statusAfterSync.queuedActionsCount).toBe(0);
+      expect(jest.mocked(addMessage).mock.calls.map(([params]) => params.message)).toEqual(messages);
+      expect(updateThreadTitle).toHaveBeenCalledWith(mockUserId, thread.id, 'Updated Thread Title');
     });
   });
 
@@ -146,19 +192,21 @@ describe('Offline Functionality Integration Tests', () => {
     it('should seamlessly switch between online and offline data sources', async () => {
       // Start online - should fetch from server
       const onlineThreads = await offlineDataLayer.loadThreads(mockUserId);
-      expect(Array.isArray(onlineThreads)).toBe(true);
+      expect(onlineThreads[0].title).toBe('From server');
 
       // Go offline - should use cached data
-      (navigator as any).onLine = false;
+      Object.assign(navigator, { onLine: false });
       const offlineThreads = await offlineDataLayer.loadThreads(mockUserId);
-      expect(Array.isArray(offlineThreads)).toBe(true);
+      expect(offlineThreads).toEqual(onlineThreads);
+      expect(fetchThreads).toHaveBeenCalledTimes(1);
 
       // Come back online - should sync and refresh
-      (navigator as any).onLine = true;
+      Object.assign(navigator, { onLine: true });
       await offlineDataLayer.syncWithServer(mockUserId);
       
       const syncedThreads = await offlineDataLayer.loadThreads(mockUserId);
-      expect(Array.isArray(syncedThreads)).toBe(true);
+      expect(syncedThreads).toEqual(onlineThreads);
+      expect(fetchThreads).toHaveBeenCalledTimes(2);
     });
 
     it('should handle data staleness detection', async () => {
@@ -167,41 +215,26 @@ describe('Offline Functionality Integration Tests', () => {
       const isStaleInitially = await offlineDataLayer.isDataStale(mockUserId);
       expect(isStaleInitially).toBe(false);
 
-      // Mock time passage
-      const originalNow = Date.now;
-      Date.now = jest.fn(() => originalNow() + 10 * 60 * 1000); // 10 minutes later
-
-      const isStaleAfterTime = await offlineDataLayer.isDataStale(mockUserId);
-      expect(isStaleAfterTime).toBe(true);
-
-      // Restore Date.now
-      Date.now = originalNow;
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60 * 1000);
+      await expect(offlineDataLayer.isDataStale(mockUserId)).resolves.toBe(true);
     });
   });
 
   describe('Error Handling and Recovery', () => {
-    it('should gracefully handle sync failures', async () => {
-      // Queue some actions
-      await offlineManager.queueAction({
-        type: 'SEND_MESSAGE',
-        payload: { 
-          chatId: mockChatId, 
-          message: { role: 'user', content: 'Test', ts: Date.now() } 
-        },
-        timestamp: Date.now(),
-        userId: mockUserId,
-        maxRetries: 3,
+    it('uses the original message id after a response is lost', async () => {
+      Object.assign(navigator, { onLine: false });
+      const id = await offlineManager.sendMessageOffline(mockUserId, mockChatId, {
+        role: 'user', content: 'Test', ts: Date.now(),
       });
-
-      // Mock sync failure
-      const originalSync = offlineManager.syncQueuedActions;
-      offlineManager.syncQueuedActions = jest.fn().mockRejectedValue(new Error('Sync failed'));
-
-      // Attempt sync - should not throw
-      await expect(offlineManager.syncQueuedActions()).rejects.toThrow('Sync failed');
-
-      // Restore original method
-      offlineManager.syncQueuedActions = originalSync;
+      Object.assign(navigator, { onLine: true });
+      jest.mocked(addMessage).mockRejectedValueOnce(new Error('Response lost'));
+      await offlineManager.syncQueuedActions();
+      await expect(offlineStorage.getQueuedActions()).resolves.toMatchObject([
+        { id, retryCount: 1, status: 'pending' },
+      ]);
+      await offlineManager.syncQueuedActions();
+      expect(jest.mocked(addMessage).mock.calls.map(([params]) => params.id)).toEqual([id, id]);
+      await expect(offlineStorage.getQueuedActions()).resolves.toEqual([]);
     });
 
     it('should handle storage quota exceeded scenarios', async () => {

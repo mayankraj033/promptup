@@ -6,6 +6,7 @@ import type { OfflineAction, OfflineQueueItem, CachedConversation, OfflineStatus
 import { addMessage, createThread, deleteThread, updateThreadTitle } from '@/lib/db';
 
 export class OfflineManager {
+  private lastQueuedAt = 0;
   private syncTask: Promise<void> | null = null;
   private listeners = new Set<(status: OfflineStatus) => void>();
   private syncInterval: ReturnType<typeof setInterval> | null = null;
@@ -86,6 +87,12 @@ export class OfflineManager {
     };
   }
 
+  // The timestamp index breaks ties by random key, which can reorder rapid edits.
+  private nextQueueTime(): number {
+    this.lastQueuedAt = Math.max(Date.now(), this.lastQueuedAt + 1);
+    return this.lastQueuedAt;
+  }
+
   async queueAction(action: Omit<OfflineAction, 'id' | 'retryCount'>): Promise<string> {
     const queueItem: OfflineQueueItem = {
       ...action,
@@ -144,17 +151,28 @@ export class OfflineManager {
 
   private async drainQueue(retryFailed: boolean): Promise<void> {
     const queuedActions = await offlineStorage.getQueuedActions();
+    // Older queue entries can share a timestamp. Create their parent chat first.
+    queuedActions.sort((a, b) => a.timestamp - b.timestamp ||
+      Number(b.type === 'CREATE_THREAD') - Number(a.type === 'CREATE_THREAD'));
+    const blocked = new Set<string>();
     for (const action of queuedActions) {
       if (!this.isOnline()) break;
       if (action.status === 'completed') {
         await offlineStorage.removeFromQueue(action.id);
         continue;
       }
-      if (action.status !== 'pending' && !(retryFailed && action.status === 'failed')) continue;
+      const threadId = action.threadId ?? action.payload.chatId;
+      if (threadId && blocked.has(threadId)) continue;
+      if (action.status !== 'pending' && !(retryFailed && action.status === 'failed')) {
+        if (threadId) blocked.add(threadId);
+        continue;
+      }
 
       try {
         await this.executeAction(action);
       } catch (error) {
+        // Preserve order without spending later retries or stalling other chats.
+        if (threadId) blocked.add(threadId);
         action.retryCount++;
         action.lastAttempt = Date.now();
         action.error = error instanceof Error ? error.message : 'Unknown error';
@@ -178,6 +196,7 @@ export class OfflineManager {
     switch (action.type) {
       case 'SEND_MESSAGE':
         await addMessage({
+          id: action.id,
           userId: action.userId,
           chatId: action.payload.chatId,
           message: action.payload.message
@@ -186,6 +205,8 @@ export class OfflineManager {
 
       case 'CREATE_THREAD':
         await createThread({
+          id: action.threadId,
+          initialMessageId: action.id,
           userId: action.userId,
           title: action.payload.title,
           projectId: action.payload.projectId,
@@ -242,7 +263,7 @@ export class OfflineManager {
     return this.queueAction({
       type: 'SEND_MESSAGE',
       payload: { chatId, message },
-      timestamp: Date.now(),
+      timestamp: this.nextQueueTime(),
       userId,
       threadId: chatId,
       maxRetries: 3
@@ -273,7 +294,7 @@ export class OfflineManager {
     const actionId = await this.queueAction({
       type: 'CREATE_THREAD',
       payload: { title, projectId, pageType, initialMessage },
-      timestamp: Date.now(),
+      timestamp: this.nextQueueTime(),
       userId,
       threadId: thread.id,
       maxRetries: 3
@@ -290,7 +311,7 @@ export class OfflineManager {
     return this.queueAction({
       type: 'DELETE_THREAD',
       payload: { chatId },
-      timestamp: Date.now(),
+      timestamp: this.nextQueueTime(),
       userId,
       threadId: chatId,
       maxRetries: 3
@@ -315,7 +336,7 @@ export class OfflineManager {
     return this.queueAction({
       type: 'UPDATE_TITLE',
       payload: { chatId, title },
-      timestamp: Date.now(),
+      timestamp: this.nextQueueTime(),
       userId,
       threadId: chatId,
       maxRetries: 3
