@@ -1,5 +1,6 @@
 import './indexeddb-fixture';
-import { offlineManager } from '@/lib/offline/manager';
+import { addMessage } from '@/lib/db';
+import { OfflineManager, offlineManager } from '@/lib/offline/manager';
 import { offlineStorage } from '@/lib/offline/storage';
 import type { ChatMessage } from '@/lib/types';
 
@@ -21,8 +22,19 @@ Object.defineProperty(navigator, 'storage', {
 describe('OfflineManager', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
+    jest.mocked(addMessage).mockResolvedValue(undefined);
     Object.assign(navigator, { onLine: true });
     await offlineManager.clearOfflineData();
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('detaches the event handlers on disposal', () => {
+    const manager = new OfflineManager();
+    const sync = jest.spyOn(manager, 'syncQueuedActions');
+    manager.dispose();
+    window.dispatchEvent(new Event('online'));
+    expect(sync).not.toHaveBeenCalled();
   });
 
   describe('Online/Offline Detection', () => {
@@ -39,9 +51,14 @@ describe('OfflineManager', () => {
       Object.assign(navigator, { onLine: false });
       window.dispatchEvent(new Event('offline'));
       await expect(offlineManager.getStatus()).resolves.toMatchObject({ isOnline: false });
+      await offlineManager.sendMessageOffline('me', 'chat', { role: 'user', content: 'queued', ts: 1 });
+      const sync = jest.spyOn(offlineManager, 'syncQueuedActions');
       Object.assign(navigator, { onLine: true });
       window.dispatchEvent(new Event('online'));
-      await expect(offlineManager.getStatus()).resolves.toMatchObject({ isOnline: true });
+      expect(sync).toHaveBeenCalledTimes(1);
+      await sync.mock.results[0].value;
+      expect(addMessage).toHaveBeenCalledTimes(1);
+      await expect(offlineManager.getStatus()).resolves.toMatchObject({ isOnline: true, queuedActionsCount: 0 });
     });
   });
 
@@ -55,18 +72,64 @@ describe('OfflineManager', () => {
       expect(status.hasConflicts).toBe(false);
     });
 
-    it('should notify listeners when status changes', async () => {
+    it('delivers offline notifications and respects unsubscribe', async () => {
       const listener = jest.fn();
       const unsubscribe = offlineManager.addStatusListener(listener);
-      
-      // Simulate going offline
-      (navigator as any).onLine = false;
-      
-      // The listener should be called (in real implementation)
-      // For this test, we'll just verify the listener was registered
-      expect(typeof unsubscribe).toBe('function');
-      
+      Object.assign(navigator, { onLine: false });
+      window.dispatchEvent(new Event('offline'));
+      await offlineManager.getStatus();
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ isOnline: false }));
       unsubscribe();
+      Object.assign(navigator, { onLine: true });
+      window.dispatchEvent(new Event('online'));
+      await offlineManager.syncQueuedActions();
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Retry policy', () => {
+    const message: ChatMessage = { role: 'user', content: 'offline', ts: 1 };
+
+    beforeEach(async () => {
+      Object.assign(navigator, { onLine: false });
+      await offlineManager.sendMessageOffline('me', 'chat', message);
+      await offlineManager.syncQueuedActions();
+      expect(addMessage).not.toHaveBeenCalled();
+      Object.assign(navigator, { onLine: true });
+    });
+
+    it('shares the same work between simultaneous sync callers', async () => {
+      const first = offlineManager.syncQueuedActions();
+      const second = offlineManager.syncQueuedActions();
+      expect(second).toBe(first);
+      await Promise.all([first, second]);
+      expect(addMessage).toHaveBeenCalledTimes(1);
+      await expect(offlineStorage.getQueuedActions()).resolves.toEqual([]);
+    });
+
+    it('stops background retries after three failures and permits a manual retry', async () => {
+      jest.mocked(addMessage).mockRejectedValue(new Error('Server unavailable'));
+      for (let attempt = 0; attempt < 5; attempt++) await offlineManager.syncQueuedActions();
+      expect(addMessage).toHaveBeenCalledTimes(3);
+      await expect(offlineStorage.getQueuedActions()).resolves.toMatchObject([
+        { status: 'failed', retryCount: 3, error: 'Server unavailable' },
+      ]);
+      await expect(offlineManager.getStatus()).resolves.toMatchObject({
+        queuedActionsCount: 1, failedActionsCount: 1, syncInProgress: false,
+      });
+
+      jest.mocked(addMessage).mockResolvedValue(undefined);
+      await offlineManager.syncQueuedActions({ retryFailed: true });
+      expect(addMessage).toHaveBeenCalledTimes(4);
+      await expect(offlineStorage.getQueuedActions()).resolves.toEqual([]);
+    });
+
+    it('does not re-send a completed action when local removal fails', async () => {
+      jest.spyOn(offlineStorage, 'removeFromQueue').mockRejectedValueOnce(new Error('storage closed'));
+      await expect(offlineManager.syncQueuedActions()).rejects.toThrow('storage closed');
+      await offlineManager.syncQueuedActions();
+      expect(addMessage).toHaveBeenCalledTimes(1);
+      await expect(offlineStorage.getQueuedActions()).resolves.toEqual([]);
     });
   });
 
@@ -133,9 +196,7 @@ describe('OfflineManager', () => {
 
       await offlineManager.cacheConversation(testThread);
       
-      // In a real test, we would verify the conversation was cached
-      // For now, we just ensure no errors were thrown
-      expect(true).toBe(true);
+      await expect(offlineManager.getCachedConversation(testThread.id)).resolves.toEqual(testThread);
     });
 
     it('should retrieve cached conversations', async () => {
@@ -159,10 +220,11 @@ describe('OfflineManager', () => {
 
   describe('Data Cleanup', () => {
     it('should clear offline data', async () => {
+      Object.assign(navigator, { onLine: false });
+      await offlineManager.createThreadOffline('me', 'Draft');
       await offlineManager.clearOfflineData();
-      
-      // Verify that the clear operation was attempted
-      expect(true).toBe(true);
+      await expect(offlineStorage.getQueuedActions()).resolves.toEqual([]);
+      await expect(offlineManager.getCachedConversations()).resolves.toEqual([]);
     });
   });
 });

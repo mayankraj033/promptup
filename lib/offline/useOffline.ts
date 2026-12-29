@@ -39,7 +39,7 @@ export interface UseOfflineReturn {
  */
 export function useOffline(): UseOfflineReturn {
   const [status, setStatus] = useState<OfflineStatus>({
-    isOnline: navigator.onLine,
+    isOnline: true, // Read actual connectivity in the effect after hydration.
     queuedActionsCount: 0,
     syncInProgress: false,
     hasConflicts: false
@@ -100,7 +100,7 @@ export function useOffline(): UseOfflineReturn {
 
   const syncNow = useCallback(async (): Promise<void> => {
     if (status.isOnline && !status.syncInProgress) {
-      await offlineManager.syncQueuedActions();
+      await offlineManager.syncQueuedActions({ retryFailed: true });
     }
   }, [status.isOnline, status.syncInProgress]);
 

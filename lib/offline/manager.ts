@@ -2,76 +2,57 @@
 import { offlineStorage } from './storage';
 import { safeUUID } from '@/lib/uuid';
 import type { ChatThread, ChatMessage } from '@/lib/types';
-import type { OfflineAction, OfflineQueueItem, CachedConversation, OfflineStatus, SyncResult } from './types';
-import { addMessage, createThread, deleteThread, updateThreadTitle, fetchThreads } from '@/lib/db';
+import type { OfflineAction, OfflineQueueItem, CachedConversation, OfflineStatus } from './types';
+import { addMessage, createThread, deleteThread, updateThreadTitle } from '@/lib/db';
 
-class OfflineManager {
-  private isOnlineState = typeof navigator !== 'undefined' ? navigator.onLine : true;
-  private syncInProgress = false;
-  private listeners: Set<(status: OfflineStatus) => void> = new Set();
-  private syncInterval: NodeJS.Timeout | null = null;
-  private initialized = false;
+export class OfflineManager {
+  private syncTask: Promise<void> | null = null;
+  private listeners = new Set<(status: OfflineStatus) => void>();
+  private syncInterval: ReturnType<typeof setInterval> | null = null;
+  private syncTimeout: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
-    // Only initialize in browser environment
+    if (typeof window === 'undefined') return;
+    // Register immediately. IndexedDB may still be opening when the network changes.
+    window.addEventListener('online', this.handleOnline);
+    window.addEventListener('offline', this.handleOffline);
+    if (this.isOnline()) this.startPeriodicSync();
+  }
+
+  dispose(): void {
     if (typeof window !== 'undefined') {
-      this.init();
+      window.removeEventListener('online', this.handleOnline);
+      window.removeEventListener('offline', this.handleOffline);
     }
+    this.stopTimers();
+    this.listeners.clear();
   }
 
-  private async init(): Promise<void> {
-    if (this.initialized) return;
-    
-    try {
-      await offlineStorage.init();
-      
-      // Set up online/offline event listeners
-      if (typeof window !== 'undefined') {
-        window.addEventListener('online', this.handleOnline.bind(this));
-        window.addEventListener('offline', this.handleOffline.bind(this));
-      }
-      
-      // Start periodic sync when online
-      if (this.isOnlineState) {
-        this.startPeriodicSync();
-      }
-      
-      this.initialized = true;
-    } catch (error) {
-      console.warn('Failed to initialize offline manager:', error);
-    }
-  }
-
-  private handleOnline(): void {
-    this.isOnlineState = true;
-    this.notifyListeners();
+  private handleOnline = (): void => {
     this.startPeriodicSync();
-    // Trigger immediate sync when coming back online
-    this.syncQueuedActions();
-  }
+    this.backgroundSync();
+  };
 
-  private handleOffline(): void {
-    this.isOnlineState = false;
+  private handleOffline = (): void => {
+    this.stopTimers();
     this.notifyListeners();
-    this.stopPeriodicSync();
-  }
+  };
+
+  private backgroundSync = (): void => {
+    void this.syncQueuedActions().catch(error => console.warn('Background sync failed', error));
+  };
 
   private startPeriodicSync(): void {
-    if (this.syncInterval) return;
-    
-    // Sync every 30 seconds when online
-    this.syncInterval = setInterval(() => {
-      if (this.isOnlineState && !this.syncInProgress) {
-        this.syncQueuedActions();
-      }
-    }, 30000);
+    if (this.syncInterval === null) {
+      this.syncInterval = setInterval(this.backgroundSync, 30000);
+    }
   }
 
-  private stopPeriodicSync(): void {
-    if (this.syncInterval) {
-      clearInterval(this.syncInterval);
-      this.syncInterval = null;
-    }
+  private stopTimers(): void {
+    if (this.syncInterval !== null) clearInterval(this.syncInterval);
+    if (this.syncTimeout !== null) clearTimeout(this.syncTimeout);
+    this.syncInterval = null;
+    this.syncTimeout = null;
   }
 
   isOnline(): boolean {
@@ -83,21 +64,24 @@ class OfflineManager {
     return () => this.listeners.delete(listener);
   }
 
-  private async notifyListeners(): Promise<void> {
-    const status = await this.getStatus();
-    this.listeners.forEach(listener => listener(status));
+  private notifyListeners(): void {
+    if (!this.listeners.size) return;
+    void this.getStatus()
+      .then(status => this.listeners.forEach(listener => listener(status)))
+      .catch(error => console.warn('Could not refresh offline status', error));
   }
 
   async getStatus(): Promise<OfflineStatus> {
     const queuedActions = await offlineStorage.getQueuedActions();
-    const pendingActions = queuedActions.filter(action => action.status === 'pending');
+    const outstanding = queuedActions.filter(action => action.status !== 'completed');
     const conversations = await offlineStorage.getAllConversations();
     const hasConflicts = conversations.some(conv => conv.syncStatus === 'conflict');
 
     return {
-      isOnline: this.isOnlineState,
-      queuedActionsCount: pendingActions.length,
-      syncInProgress: this.syncInProgress,
+      isOnline: this.isOnline(),
+      queuedActionsCount: outstanding.length,
+      failedActionsCount: outstanding.filter(action => action.status === 'failed').length,
+      syncInProgress: this.syncTask !== null,
       hasConflicts
     };
   }
@@ -114,9 +98,12 @@ class OfflineManager {
     await offlineStorage.addToQueue(queueItem);
     this.notifyListeners();
 
-    // If online, try to sync immediately
-    if (this.isOnlineState) {
-      setTimeout(() => this.syncQueuedActions(), 100);
+    // Coalesce a burst of writes into one sync.
+    if (this.isOnline() && this.syncTimeout === null) {
+      this.syncTimeout = setTimeout(() => {
+        this.syncTimeout = null;
+        this.backgroundSync();
+      }, 100);
     }
 
     return queueItem.id;
@@ -143,44 +130,43 @@ class OfflineManager {
     return cached.map(c => c.thread).sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  async syncQueuedActions(): Promise<void> {
-    if (this.syncInProgress || !this.isOnlineState) {
-      return;
-    }
+  syncQueuedActions({ retryFailed = false } = {}): Promise<void> {
+    if (this.syncTask) return this.syncTask;
+    if (!this.isOnline()) return Promise.resolve();
 
-    this.syncInProgress = true;
-    this.notifyListeners();
-
-    try {
-      const queuedActions = await offlineStorage.getQueuedActions();
-      const pendingActions = queuedActions
-        .filter(action => action.status === 'pending' || action.status === 'failed')
-        .sort((a, b) => a.timestamp - b.timestamp);
-
-      for (const action of pendingActions) {
-        try {
-          await this.executeAction(action);
-          action.status = 'completed';
-          await offlineStorage.updateQueueItem(action);
-          // Remove completed actions from queue
-          await offlineStorage.removeFromQueue(action.id);
-        } catch (error) {
-          action.retryCount++;
-          action.lastAttempt = Date.now();
-          action.error = error instanceof Error ? error.message : 'Unknown error';
-
-          if (action.retryCount >= action.maxRetries) {
-            action.status = 'failed';
-          } else {
-            action.status = 'pending';
-          }
-
-          await offlineStorage.updateQueueItem(action);
-        }
-      }
-    } finally {
-      this.syncInProgress = false;
+    this.syncTask = this.drainQueue(retryFailed).finally(() => {
+      this.syncTask = null;
       this.notifyListeners();
+    });
+    this.notifyListeners();
+    return this.syncTask;
+  }
+
+  private async drainQueue(retryFailed: boolean): Promise<void> {
+    const queuedActions = await offlineStorage.getQueuedActions();
+    for (const action of queuedActions) {
+      if (!this.isOnline()) break;
+      if (action.status === 'completed') {
+        await offlineStorage.removeFromQueue(action.id);
+        continue;
+      }
+      if (action.status !== 'pending' && !(retryFailed && action.status === 'failed')) continue;
+
+      try {
+        await this.executeAction(action);
+      } catch (error) {
+        action.retryCount++;
+        action.lastAttempt = Date.now();
+        action.error = error instanceof Error ? error.message : 'Unknown error';
+        action.status = action.retryCount >= action.maxRetries ? 'failed' : 'pending';
+        await offlineStorage.updateQueueItem(action);
+        continue;
+      }
+
+      // Local cleanup errors must not turn a successful remote send into a retry.
+      action.status = 'completed';
+      await offlineStorage.updateQueueItem(action);
+      await offlineStorage.removeFromQueue(action.id);
     }
   }
 

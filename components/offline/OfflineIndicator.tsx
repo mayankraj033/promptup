@@ -14,7 +14,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   showDetails = false
 }) => {
   const [status, setStatus] = useState<OfflineStatus>({
-    isOnline: navigator.onLine,
+    isOnline: true, // Read actual connectivity in the effect after hydration.
     queuedActionsCount: 0,
     syncInProgress: false,
     hasConflicts: false
@@ -36,7 +36,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
 
   const handleManualSync = async () => {
     if (status.isOnline && !status.syncInProgress) {
-      await offlineManager.syncQueuedActions();
+      await offlineManager.syncQueuedActions({ retryFailed: true });
     }
   };
 
@@ -51,6 +51,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   const getStatusText = () => {
     if (!status.isOnline) return 'Offline';
     if (status.syncInProgress) return 'Syncing...';
+    if (status.failedActionsCount) return `${status.failedActionsCount} failed`;
     if (status.queuedActionsCount > 0) return `${status.queuedActionsCount} pending`;
     if (status.hasConflicts) return 'Conflicts';
     return 'Online';
@@ -62,6 +63,9 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     }
     if (status.syncInProgress) {
       return 'Synchronizing your changes with the server...';
+    }
+    if (status.failedActionsCount) {
+      return 'Some changes could not be saved to the server. Click to retry.';
     }
     if (status.queuedActionsCount > 0) {
       return `${status.queuedActionsCount} actions waiting to be synced. Click to sync now.`;
@@ -97,11 +101,15 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         {/* Sync button for pending actions */}
         {status.isOnline && status.queuedActionsCount > 0 && !status.syncInProgress && (
           <button
-            onClick={handleManualSync}
+            type="button"
+            onClick={event => {
+              event.stopPropagation();
+              void handleManualSync();
+            }}
             className="text-xs px-2 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 transition-colors"
             title="Sync now"
           >
-            Sync
+            {status.failedActionsCount ? 'Retry' : 'Sync'}
           </button>
         )}
       </div>

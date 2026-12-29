@@ -40,6 +40,7 @@ export interface SyncResult {
 export interface OfflineStatus {
   isOnline: boolean;
   queuedActionsCount: number;
+  failedActionsCount?: number;
   lastSyncTime?: Date;
   syncInProgress: boolean;
   hasConflicts: boolean;
