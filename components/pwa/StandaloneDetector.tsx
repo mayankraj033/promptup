@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, createContext, useContext } from 'react';
-import { isStandalone, getInstallSource } from '@/lib/pwa-config';
+import { isStandalone, getInstallSource, type PWAWindow } from '@/lib/pwa-config';
 
 interface StandaloneContextType {
   isStandalone: boolean;
@@ -41,8 +41,8 @@ export const StandaloneProvider: React.FC<StandaloneProviderProps> = ({ children
       document.documentElement.classList.toggle('pwa-standalone', standalone);
 
       // Track PWA usage
-      if (typeof window !== 'undefined' && (window as any).gtag) {
-        (window as any).gtag('event', 'pwa_mode_detected', {
+      if (typeof window !== 'undefined' && (window as PWAWindow).gtag) {
+        (window as PWAWindow).gtag?.('event', 'pwa_mode_detected', {
           event_category: 'PWA',
           event_label: standalone ? 'standalone' : 'browser',
           custom_parameter_1: source,

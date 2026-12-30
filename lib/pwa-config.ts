@@ -14,6 +14,16 @@ export interface PWAConfig {
   disableInDev: boolean;
 }
 
+export interface InstallEvent extends Event {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+export type PWAWindow = Window & {
+  deferredPrompt?: InstallEvent | null;
+  gtag?: (command: string, event: string, data: Record<string, string>) => void;
+};
+
 export interface ServiceWorkerConfig {
   updateCheckInterval: number;
   skipWaiting: boolean;
@@ -63,11 +73,14 @@ export function getPWAConfig(): PWAConfig {
  * Reads NEXT_PUBLIC_SW_UPDATE_CHECK_INTERVAL and parses it as an integer (milliseconds).
  * If the variable is not set or not a valid integer, a default of 60000 ms is used.
  *
- * @returns The resolved ServiceWorkerConfig with `updateCheckInterval`, and booleans `skipWaiting` and `clientsClaim` (both true).
+ * The runtime can request skipWaiting on user confirmation. Automatic activation
+ * is disabled separately in the generated Workbox worker.
  */
 export function getServiceWorkerConfig(): ServiceWorkerConfig {
+  const interval = Number(process.env.NEXT_PUBLIC_SW_UPDATE_CHECK_INTERVAL);
   return {
-    updateCheckInterval: parseInt(process.env.NEXT_PUBLIC_SW_UPDATE_CHECK_INTERVAL || '60000', 10),
+    updateCheckInterval: Number.isInteger(interval) && interval > 0 && interval <= 2147483647
+      ? interval : 60000,
     skipWaiting: true,
     clientsClaim: true,
   };
@@ -172,7 +185,7 @@ export function canInstall(): boolean {
   if (typeof window === 'undefined') return false;
   
   // This will be set by the beforeinstallprompt event handler
-  return !!(window as any).deferredPrompt;
+  return !!(window as PWAWindow).deferredPrompt;
 }
 
 /**

@@ -9,7 +9,7 @@ import { ServiceWorkerUpdate } from './ServiceWorkerUpdate';
 import PWAErrorBoundary from './PWAErrorBoundary';
 import { watchInstallOffer } from '@/lib/hooks/useInstallOffer';
 import { injectPWAStyles } from '@/lib/pwa-styles';
-import { isPWAEnabled } from '@/lib/pwa-config';
+import { isPWAEnabled, type PWAWindow } from '@/lib/pwa-config';
 
 interface PWAManagerProps {
   children: React.ReactNode;
@@ -63,7 +63,7 @@ function PWAControls({
     if (installed.current) return;
     installed.current = true;
     dismiss();
-    const analytics = window as Window & { gtag?: (...args: unknown[]) => void };
+    const analytics = window as PWAWindow;
     analytics.gtag?.('event', 'pwa_install_success', {
       event_category: 'PWA',
       event_label: 'user_initiated',

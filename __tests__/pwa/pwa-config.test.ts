@@ -120,6 +120,11 @@ describe('PWA Configuration', () => {
       });
     });
 
+    it.each(['0', '-1', 'invalid', '9999999999'])('uses safe polling for %s', value => {
+      process.env.NEXT_PUBLIC_SW_UPDATE_CHECK_INTERVAL = value;
+      expect(getServiceWorkerConfig().updateCheckInterval).toBe(60000);
+    });
+
     it('should return default update check interval when not set', () => {
       delete process.env.NEXT_PUBLIC_SW_UPDATE_CHECK_INTERVAL;
       

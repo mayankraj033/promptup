@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { isStandalone, getInstallSource } from '@/lib/pwa-config';
+import { isStandalone, getInstallSource, type PWAWindow, type InstallEvent } from '@/lib/pwa-config';
 
 interface PWAUIState {
   isStandalone: boolean;
@@ -71,7 +71,7 @@ export const usePWAUI = () => {
       };
 
       // Check if app is installable
-      const isInstallable = !!(window as any).deferredPrompt;
+      const isInstallable = !!(window as PWAWindow).deferredPrompt;
 
       setState({
         isStandalone: standalone,
@@ -104,12 +104,12 @@ export const usePWAUI = () => {
     // Listen for install prompt
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
-      (window as any).deferredPrompt = e;
+      (window as PWAWindow).deferredPrompt = e as InstallEvent;
       updatePWAState();
     };
 
     const handleAppInstalled = () => {
-      (window as any).deferredPrompt = null;
+      (window as PWAWindow).deferredPrompt = null;
       updatePWAState();
     };
 

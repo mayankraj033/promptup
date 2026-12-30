@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import Image from 'next/image';
 import { useTheme } from '@/lib/themeContext';
 import { isStandalone } from '@/lib/pwa-config';
 import { cn } from '@/lib/utils';
@@ -108,8 +109,11 @@ export const PWALaunchScreen: React.FC<PWALaunchScreenProps> = ({
             }}
           >
             {logoSrc && (
-              <img 
-                src={logoSrc} 
+              <Image
+                unoptimized
+                width={64}
+                height={64}
+                src={logoSrc}
                 alt={title}
                 className="w-16 h-16 rounded-xl"
               />

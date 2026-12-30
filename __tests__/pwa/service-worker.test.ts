@@ -28,8 +28,8 @@ describe('Service Worker Manager', () => {
   beforeEach(() => {
     // Reset mocks
     jest.clearAllMocks();
-    jest.clearAllTimers();
     jest.useFakeTimers();
+    jest.clearAllTimers();
 
     // Mock service worker
     mockServiceWorker = {
@@ -212,6 +212,56 @@ describe('Service Worker Manager', () => {
       expect(typeof cacheManager.getStatus).toBe('function');
     });
 
+    it('registers the generated worker when there is no registration yet', async () => {
+      const container = navigator.serviceWorker;
+      jest.mocked(container.getRegistration).mockResolvedValueOnce(undefined);
+      const stop = getServiceWorkerManager().observeUpdates();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(container.getRegistration).toHaveBeenCalledWith('/');
+      expect(container.register).toHaveBeenCalledTimes(1);
+      expect(container.register).toHaveBeenCalledWith('/sw.js', { scope: '/' });
+      expect(mockRegistration.addEventListener).toHaveBeenCalledWith('updatefound', expect.any(Function));
+      stop();
+    });
+
+    it('observes a waiting worker registered by Workbox without registering twice', async () => {
+      const manager = getServiceWorkerManager();
+      const postMessage = jest.fn();
+      const removeEventListener = jest.fn();
+      Object.assign(mockRegistration, { waiting: { postMessage }, removeEventListener });
+      const stop = manager.observeUpdates();
+      await Promise.resolve();
+      expect(navigator.serviceWorker.register).not.toHaveBeenCalled();
+      expect(window.dispatchEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ detail: { type: 'available' } })
+      );
+      await expect(manager.skipWaiting()).resolves.toBe(true);
+      expect(postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+      stop();
+      expect(removeEventListener).toHaveBeenCalledWith('updatefound', expect.any(Function));
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('ignores a registration that becomes ready after cleanup', async () => {
+      const stop = getServiceWorkerManager().observeUpdates();
+      stop();
+      await Promise.resolve();
+      expect(mockRegistration.addEventListener).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('replaces polling timers and stops polling on unregister', async () => {
+      const manager = getServiceWorkerManager();
+      await manager.register();
+      await manager.register();
+      jest.advanceTimersByTime(1000);
+      expect(mockRegistration.update).toHaveBeenCalledTimes(1);
+      await manager.unregister();
+      jest.advanceTimersByTime(2000);
+      expect(mockRegistration.update).toHaveBeenCalledTimes(1);
+    });
+
     it('should handle update events', async () => {
       const manager = getServiceWorkerManager();
       await manager.register();
@@ -329,8 +379,7 @@ describe('Service Worker Manager', () => {
       const manager = getServiceWorkerManager();
       await manager.register();
       
-      // Should not throw
-      await manager.skipWaiting();
+      await expect(manager.skipWaiting()).resolves.toBe(false);
     });
 
     it('should handle cache operations when not supported', async () => {

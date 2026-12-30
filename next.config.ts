@@ -124,8 +124,16 @@ const nextConfig: NextConfig = {
 // PWA Configuration
 const pwaConfig = withPWA({
   dest: 'public',
-  register: true,
-  skipWaiting: true,
+  // PWAManager registers from the App Router and observes the same worker.
+  register: false,
+  // This server-only manifest returns 404 in production and aborts Workbox installation.
+  buildExcludes: [/^app-build-manifest\.json$/],
+  // The public comparison page is static. Cache it on the very first install.
+  dynamicStartUrl: false,
+  // Keep the active page and its draft intact until the user accepts the update.
+  skipWaiting: false,
+  clientsClaim: true,
+  reloadOnOnline: false,
   disable: process.env.NODE_ENV === 'development',
   runtimeCaching: [
     {
@@ -240,31 +248,8 @@ const pwaConfig = withPWA({
         },
       },
     },
-    {
-      urlPattern: /\/api\/.*/i,
-      handler: 'NetworkFirst',
-      method: 'GET',
-      options: {
-        cacheName: 'apis',
-        expiration: {
-          maxEntries: 16,
-          maxAgeSeconds: 60 * 60 * 24, // 24 hours
-        },
-        networkTimeoutSeconds: 10, // fall back to cache if api does not response within 10 seconds
-      },
-    },
-    {
-      urlPattern: /.*/i,
-      handler: 'NetworkFirst',
-      options: {
-        cacheName: 'others',
-        expiration: {
-          maxEntries: 32,
-          maxAgeSeconds: 60 * 60 * 24, // 24 hours
-        },
-        networkTimeoutSeconds: 10,
-      },
-    },
+    // Keep private API requests and page data out of shared runtime caches.
+    // Workbox handles the public start URL and the static resources above.
   ],
 });
 

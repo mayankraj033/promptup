@@ -1,24 +1,14 @@
 'use client';
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { isStandalone } from '@/lib/pwa-config';
-
-interface InstallEvent extends Event {
-  prompt(): Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
-
-type InstallWindow = Window & {
-  deferredPrompt?: InstallEvent | null;
-  gtag?: (command: string, event: string, data: Record<string, string>) => void;
-};
+import { isStandalone, type InstallEvent, type PWAWindow } from '@/lib/pwa-config';
 
 const listeners = new Set<() => void>();
-const read = () => (window as InstallWindow).deferredPrompt ?? null;
+const read = () => (window as PWAWindow).deferredPrompt ?? null;
 const serverSnapshot = () => null;
 
 function publish(event: InstallEvent | null) {
-  (window as InstallWindow).deferredPrompt = event;
+  (window as PWAWindow).deferredPrompt = event;
   listeners.forEach(listener => listener());
 }
 
@@ -45,7 +35,7 @@ export function watchInstallOffer(listener: () => void) {
     if (!listeners.size) {
       window.removeEventListener('beforeinstallprompt', capture);
       window.removeEventListener('appinstalled', clearOffer);
-      (window as InstallWindow).deferredPrompt = null;
+      (window as PWAWindow).deferredPrompt = null;
     }
   };
 }
@@ -105,7 +95,7 @@ export function useInstallOffer(
       await offer.prompt();
       const { outcome } = await offer.userChoice;
       if (kind === 'banner') {
-        (window as InstallWindow).gtag?.('event', 'pwa_install_prompt', {
+        (window as PWAWindow).gtag?.('event', 'pwa_install_prompt', {
           event_category: 'PWA', event_label: outcome, custom_parameter_1: 'banner',
         });
       }

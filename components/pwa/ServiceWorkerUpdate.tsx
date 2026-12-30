@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { getServiceWorkerManager } from '../../lib/service-worker';
 
 interface ServiceWorkerUpdateProps {
@@ -15,41 +15,66 @@ export const ServiceWorkerUpdate: React.FC<ServiceWorkerUpdateProps> = ({
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
 
+  const [errorMessage, setErrorMessage] = useState('');
+  const requested = useRef(false);
+
   useEffect(() => {
-    const handleServiceWorkerUpdate = (event: CustomEvent) => {
-      if (event.detail.type === 'available') {
+    let reloading = false;
+    const handleServiceWorkerUpdate = (event: Event) => {
+      const type = (event as CustomEvent).detail?.type;
+      if (type === 'available') {
         setUpdateAvailable(true);
-      } else if (event.detail.type === 'applied') {
+      } else if (type === 'applied' || type === 'controlling') {
+        // A new controller can also mean first install or an update in another tab.
+        if (reloading) return;
         setUpdateAvailable(false);
         setIsUpdating(false);
-        // Reload the page to use the new service worker
+        if (type === 'controlling' && !requested.current) return;
+        reloading = true;
         window.location.reload();
       }
     };
 
-    // Listen for service worker update events
-    window.addEventListener('sw-update', handleServiceWorkerUpdate as EventListener);
-
+    window.addEventListener('sw-update', handleServiceWorkerUpdate);
+    const stop = getServiceWorkerManager().observeUpdates();
     return () => {
-      window.removeEventListener('sw-update', handleServiceWorkerUpdate as EventListener);
+      stop();
+      window.removeEventListener('sw-update', handleServiceWorkerUpdate);
     };
   }, []);
 
+  useEffect(() => {
+    if (!isUpdating) return;
+    const timer = window.setTimeout(() => {
+      requested.current = false;
+      setIsUpdating(false);
+      setErrorMessage('The update timed out. Please retry.');
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [isUpdating]);
+
   const handleUpdate = async () => {
+    if (requested.current) return;
+    requested.current = true;
+    setErrorMessage('');
     setIsUpdating(true);
-    
     try {
-      const manager = getServiceWorkerManager();
-      await manager.skipWaiting();
+      const sent = await getServiceWorkerManager().skipWaiting();
+      if (!sent) throw new Error('No waiting service worker');
       onUpdate?.();
     } catch (error) {
       console.error('Failed to update service worker:', error);
+      requested.current = false;
       setIsUpdating(false);
+      setErrorMessage('Could not apply the update. Please retry or refresh the page.');
     }
   };
 
   const handleDismiss = () => {
+    requested.current = false;
+    setIsUpdating(false);
     setUpdateAvailable(false);
+    setErrorMessage('');
     onDismiss?.();
   };
 
@@ -67,8 +92,10 @@ export const ServiceWorkerUpdate: React.FC<ServiceWorkerUpdateProps> = ({
           <p className="text-xs opacity-90 mb-3">
             A new version of the app is ready. Update now to get the latest features and improvements.
           </p>
+          {errorMessage && <p role="alert" className="mb-2 text-xs">{errorMessage}</p>}
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={handleUpdate}
               disabled={isUpdating}
               className="bg-white text-blue-600 px-3 py-1 rounded text-xs font-medium hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -76,6 +103,7 @@ export const ServiceWorkerUpdate: React.FC<ServiceWorkerUpdateProps> = ({
               {isUpdating ? 'Updating...' : 'Update'}
             </button>
             <button
+              type="button"
               onClick={handleDismiss}
               className="text-white/80 hover:text-white px-3 py-1 rounded text-xs"
             >

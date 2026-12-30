@@ -9,7 +9,8 @@ export interface ServiceWorkerManager {
   register(): Promise<ServiceWorkerRegistration | null>;
   unregister(): Promise<boolean>;
   update(): Promise<void>;
-  skipWaiting(): Promise<void>;
+  observeUpdates(): () => void;
+  skipWaiting(): Promise<boolean>;
   getCacheNames(): Promise<string[]>;
   clearCache(cacheName?: string): Promise<void>;
   getRegistration(): Promise<ServiceWorkerRegistration | null>;
@@ -22,6 +23,7 @@ export interface ServiceWorkerManager {
 class ServiceWorkerManagerImpl implements ServiceWorkerManager {
   private registration: ServiceWorkerRegistration | null = null;
   private updateCheckInterval: number;
+  private stopWatching?: () => void;
   private cacheManager: CacheManager;
 
   constructor() {
@@ -34,7 +36,7 @@ class ServiceWorkerManagerImpl implements ServiceWorkerManager {
    * Register the service worker
    */
   async register(): Promise<ServiceWorkerRegistration | null> {
-    if (!isPWAEnabled() || !('serviceWorker' in navigator)) {
+    if (!isPWAEnabled() || typeof navigator === 'undefined' || !navigator.serviceWorker) {
       if (process.env.NODE_ENV !== 'test') {
         console.log('Service Worker not supported or PWA disabled');
       }
@@ -42,21 +44,9 @@ class ServiceWorkerManagerImpl implements ServiceWorkerManager {
     }
 
     try {
-      this.registration = await navigator.serviceWorker.register('/sw.js', {
-        scope: '/',
-      });
-
-      if (process.env.NODE_ENV !== 'test') {
-        console.log('Service Worker registered successfully:', this.registration);
-      }
-
-      // Set up update checking
-      this.setupUpdateChecking();
-
-      // Handle service worker updates
-      this.handleServiceWorkerUpdates();
-
-      return this.registration;
+      const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      this.watch(registration);
+      return registration;
     } catch (error) {
       console.error('Service Worker registration failed:', error);
       return null;
@@ -67,15 +57,11 @@ class ServiceWorkerManagerImpl implements ServiceWorkerManager {
    * Unregister the service worker
    */
   async unregister(): Promise<boolean> {
-    if (!this.registration) {
-      const registration = await navigator.serviceWorker.getRegistration();
-      if (registration) {
-        return registration.unregister();
-      }
-      return false;
-    }
-
-    return this.registration.unregister();
+    const registration = await this.getRegistration();
+    if (!registration) return false;
+    const removed = await registration.unregister();
+    if (removed) this.stopWatching?.();
+    return removed;
   }
 
   /**
@@ -92,13 +78,11 @@ class ServiceWorkerManagerImpl implements ServiceWorkerManager {
   /**
    * Skip waiting for the new service worker
    */
-  async skipWaiting(): Promise<void> {
-    if (!this.registration || !this.registration.waiting) {
-      return;
-    }
-
-    // Send skip waiting message to the waiting service worker
-    this.registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+  async skipWaiting(): Promise<boolean> {
+    const registration = await this.getRegistration();
+    if (!registration?.waiting) return false;
+    registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    return true;
   }
 
   /**
@@ -136,7 +120,7 @@ class ServiceWorkerManagerImpl implements ServiceWorkerManager {
       return this.registration;
     }
 
-    if ('serviceWorker' in navigator) {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
       return (await navigator.serviceWorker.getRegistration()) ?? null;
     }
 
@@ -171,52 +155,83 @@ class ServiceWorkerManagerImpl implements ServiceWorkerManager {
     return this.cacheManager;
   }
 
-  /**
-   * Set up periodic update checking
-   */
-  private setupUpdateChecking(): void {
-    if (!this.registration) return;
-
-    // Check for updates periodically
-    setInterval(async () => {
+  /** Reuse the site's registration or install the generated worker on a first visit. */
+  observeUpdates(): () => void {
+    if (!isPWAEnabled() || typeof navigator === 'undefined' || !navigator.serviceWorker) {
+      return () => {};
+    }
+    let disposed = false;
+    let detach: (() => void) | undefined;
+    const attach = async () => {
       try {
-        await this.registration?.update();
+        // The App Router does not load next-pwa's legacy main.js bootstrap.
+        // Waiting on ready before registering would hang on a fresh browser.
+        const container = navigator.serviceWorker;
+        let registration = await container.getRegistration('/');
+        if (disposed) return;
+        if (!registration) {
+          if (process.env.NODE_ENV === 'development') return;
+          registration = await container.register('/sw.js', { scope: '/' });
+        }
+        if (disposed) return;
+        this.watch(registration);
+        detach = this.stopWatching;
       } catch (error) {
-        console.error('Service Worker update check failed:', error);
+        if (!disposed) console.warn('Service worker unavailable', error);
       }
-    }, this.updateCheckInterval);
+    };
+    void attach();
+    return () => {
+      disposed = true;
+      if (detach && detach === this.stopWatching) detach();
+    };
   }
 
-  /**
-   * Handle service worker state changes and updates
-   */
-  private handleServiceWorkerUpdates(): void {
-    if (!this.registration) return;
+  private watch(registration: ServiceWorkerRegistration): void {
+    this.stopWatching?.();
+    this.registration = registration;
+    const container = navigator.serviceWorker;
+    let installing: ServiceWorker | null = null;
 
-    this.registration.addEventListener('updatefound', () => {
-      const newWorker = this.registration?.installing;
-      if (!newWorker) return;
-
-      newWorker.addEventListener('statechange', () => {
-        if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-          // New service worker is available
-          this.dispatchUpdateEvent('available');
-        }
-      });
-    });
-
-    // Listen for service worker messages
-    navigator.serviceWorker.addEventListener('message', (event) => {
-      if (event.data && event.data.type === 'SW_UPDATED') {
-        this.dispatchUpdateEvent('applied');
+    const stateChanged = () => {
+      if (installing?.state === 'installed' && container.controller) {
+        this.dispatchUpdateEvent('available');
       }
-    });
+    };
+    const updateFound = () => {
+      installing?.removeEventListener?.('statechange', stateChanged);
+      installing = registration.installing;
+      installing?.addEventListener('statechange', stateChanged);
+      stateChanged();
+    };
+    const message = (event: MessageEvent) => {
+      if (event.data?.type === 'SW_UPDATED') this.dispatchUpdateEvent('applied');
+    };
+    const controlling = () => this.dispatchUpdateEvent('controlling');
 
-    // Handle controlling service worker changes
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      // Service worker has been updated and is now controlling the page
-      this.dispatchUpdateEvent('controlling');
-    });
+    registration.addEventListener('updatefound', updateFound);
+    container.addEventListener('message', message);
+    container.addEventListener('controllerchange', controlling);
+    const timer = window.setInterval(async () => {
+      if (navigator.onLine === false || registration.waiting || registration.installing) return;
+      try {
+        await registration.update();
+      } catch (error) {
+        console.warn('Service worker update check failed', error);
+      }
+    }, this.updateCheckInterval);
+
+    this.stopWatching = () => {
+      window.clearInterval(timer);
+      registration.removeEventListener?.('updatefound', updateFound);
+      installing?.removeEventListener?.('statechange', stateChanged);
+      container.removeEventListener?.('message', message);
+      container.removeEventListener?.('controllerchange', controlling);
+      this.registration = null;
+      this.stopWatching = undefined;
+    };
+    updateFound();
+    if (registration.waiting && container.controller) this.dispatchUpdateEvent('available');
   }
 
   /**

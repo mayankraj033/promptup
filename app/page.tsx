@@ -134,7 +134,7 @@ export default function Playground() {
               <Split size={16} />
               Compare
             </Link>
-            <Link href="/chat">
+            <Link href="/chat" prefetch={false}>
               <MessageSquare size={16} />
               Chat
             </Link>
