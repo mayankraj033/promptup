@@ -331,6 +331,14 @@ describe('Cache Strategies', () => {
       await manager.warmCache(['https://example.com/test']);
     });
 
+    it('does not store no-store responses during warm-up', async () => {
+      jest.mocked(global.fetch).mockResolvedValueOnce(
+        new Response('private', { headers: { 'cache-control': 'no-store' } })
+      );
+      await getCacheManager().warmCache(['https://example.com/api/test']);
+      expect(mockCache.put).not.toHaveBeenCalled();
+    });
+
     it('should handle quota estimation errors', async () => {
       // Temporarily replace the estimate function
       const originalEstimate = navigator.storage.estimate;
@@ -345,6 +353,51 @@ describe('Cache Strategies', () => {
       (navigator.storage as any).estimate = originalEstimate;
     });
 
+    it('skips an inaccessible cache and reports the remaining entries', async () => {
+      mockCaches.open.mockRejectedValueOnce(new Error('Denied'));
+      await expect(getCacheManager().getStatus()).resolves.toMatchObject([{ name: 'cache2' }]);
+    });
+
+    it('deletes expired assets after an unreadable entry without touching unrelated caches', async () => {
+      mockCaches.keys.mockResolvedValue(['other-app', 'static-js-assets']);
+      const keys = ['bad', 'old', 'fresh'].map(name => new Request('https://example.com/' + name));
+      mockCache.keys.mockResolvedValue(keys);
+      mockCache.match
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockResolvedValueOnce(new Response('old', { headers: { date: new Date(0).toUTCString() } }))
+        .mockResolvedValueOnce(new Response('fresh', { headers: { date: new Date().toUTCString() } }));
+      await getCacheManager().clearExpired();
+      expect(mockCaches.open).toHaveBeenCalledTimes(1);
+      expect(mockCaches.open).toHaveBeenCalledWith('static-js-assets');
+      expect(mockCache.delete).toHaveBeenCalledTimes(1);
+      expect(mockCache.delete).toHaveBeenCalledWith(keys[1]);
+    });
+
+    it('stops purging when a follow-up quota estimate fails', async () => {
+      mockCaches.keys.mockResolvedValue(['api-cache', 'next-image', 'static-assets-cache']);
+      mockCache.keys.mockResolvedValue(Array.from({ length: 15 }, (_, i) => new Request('https://example.com/' + i)));
+      jest.mocked(navigator.storage.estimate)
+        .mockResolvedValueOnce({ usage: 91, quota: 100 })
+        .mockRejectedValueOnce(new Error('Quota unavailable'));
+      await getCacheManager().enforceQuota();
+      expect(mockCaches.open).toHaveBeenCalledTimes(1);
+      expect(mockCaches.open).toHaveBeenCalledWith('next-image');
+      expect(mockCache.delete).toHaveBeenCalledTimes(10);
+    });
+
+    it('does not evict on missing or invalid estimates', async () => {
+      mockCaches.keys.mockResolvedValue(['static-assets-cache']);
+      jest.mocked(navigator.storage.estimate).mockResolvedValue({ quota: NaN, usage: 123 });
+      await getCacheManager().enforceQuota();
+      expect(mockCaches.open).not.toHaveBeenCalled();
+      await expect(getCacheManager().getStatus()).resolves.toEqual([]);
+    });
+
+    it('handles asynchronous deletion errors', async () => {
+      mockCache.delete.mockRejectedValueOnce(new Error('Locked'));
+      await expect(getCacheManager().deleteCacheEntry('cache1', '/item')).resolves.toBe(false);
+    });
+
     it('should handle cache size calculation errors', async () => {
       mockCache.match.mockResolvedValue(
         new Response('test', { headers: {} }) // No content-length
@@ -352,7 +405,8 @@ describe('Cache Strategies', () => {
       
       // Mock blob() to simulate error
       const mockBlob = jest.fn().mockRejectedValue(new Error('Blob error'));
-      Response.prototype.blob = mockBlob;
+      mockCache.keys.mockResolvedValue([new Request('https://example.com/item')]);
+      mockCache.match.mockResolvedValue({ headers: new Headers(), blob: mockBlob });
       
       const manager = getCacheManager();
       const size = await manager.getCacheSize('test-cache');

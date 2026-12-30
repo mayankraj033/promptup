@@ -111,119 +111,93 @@ class CacheManagerImpl implements CacheManager {
   private readonly QUOTA_THRESHOLD = 0.8; // 80% of available quota
   private readonly CLEANUP_BATCH_SIZE = 10;
 
-  /**
-   * Get status of all caches
-   */
-  async getStatus(): Promise<CacheStatus[]> {
-    if (!('caches' in window) || !('storage' in navigator) || !navigator.storage) {
+  private async cacheNames(): Promise<string[]> {
+    try {
+      return typeof window === 'undefined' ? [] : await window.caches.keys();
+    } catch {
+      // Private browsing and sandboxed frames may deny access to CacheStorage.
       return [];
     }
+  }
 
-    const cacheNames = await caches.keys();
-    const quota = await navigator.storage.estimate();
-    const totalQuota = quota.quota || 0;
-    const usedQuota = quota.usage || 0;
+  private async estimate() {
+    try {
+      if (typeof navigator === 'undefined') return null;
+      const estimate = await navigator.storage?.estimate?.();
+      const { quota, usage } = estimate ?? {};
+      if (quota == null || usage == null || quota <= 0 || usage < 0 ||
+          !Number.isFinite(quota) || !Number.isFinite(usage)) return null;
+      return { used: usage, available: quota, percentage: usage / quota * 100 };
+    } catch {
+      return null;
+    }
+  }
+
+  async getStatus(): Promise<CacheStatus[]> {
+    const quota = await this.estimate();
+    if (!quota) return [];
 
     const statuses: CacheStatus[] = [];
-
-    for (const cacheName of cacheNames) {
-      const cache = await caches.open(cacheName);
-      const keys = await cache.keys();
-      const size = await this.calculateCacheSize(cache, keys);
-
-      statuses.push({
-        name: cacheName,
-        size,
-        entryCount: keys.length,
-        lastAccessed: new Date(), // Would need to track this separately in real implementation
-        quota: {
-          used: usedQuota,
-          available: totalQuota,
-          percentage: totalQuota > 0 ? (usedQuota / totalQuota) * 100 : 0,
-        },
-      });
+    for (const name of await this.cacheNames()) {
+      try {
+        const cache = await caches.open(name);
+        const keys = await cache.keys();
+        const size = await this.calculateCacheSize(cache, keys);
+        statuses.push({ name, size, entryCount: keys.length, lastAccessed: new Date(), quota });
+      } catch {
+        // A cache may disappear between enumeration and opening it.
+        continue;
+      }
     }
-
     return statuses;
   }
 
-  /**
-   * Perform cache cleanup based on age and quota
-   */
   async cleanup(): Promise<void> {
     await this.clearExpired();
     await this.enforceQuota();
   }
 
-  /**
-   * Clear expired cache entries
-   */
   async clearExpired(): Promise<void> {
-    if (!('caches' in window)) return;
+    for (const name of await this.cacheNames()) {
+      const maxAge = this.findStrategyForCache(name)?.options.maxAgeSeconds;
+      if (!maxAge) continue;
 
-    const cacheNames = await caches.keys();
-    const now = Date.now();
-
-    for (const cacheName of cacheNames) {
-      const cache = await caches.open(cacheName);
-      const keys = await cache.keys();
-      const strategy = this.findStrategyForCache(cacheName);
-
-      if (!strategy?.options.maxAgeSeconds) continue;
-
-      const maxAge = strategy.options.maxAgeSeconds * 1000;
-
-      for (const request of keys) {
-        const response = await cache.match(request);
-        if (!response) continue;
-
-        const dateHeader = response.headers.get('date');
-        if (!dateHeader) continue;
-
-        const responseDate = new Date(dateHeader).getTime();
-        if (now - responseDate > maxAge) {
-          await cache.delete(request);
+      try {
+        const cache = await caches.open(name);
+        for (const request of await cache.keys()) {
+          try {
+            const response = await cache.match(request);
+            if (response && CacheUtils.isExpired(response, maxAge)) await cache.delete(request);
+          } catch {
+            // A corrupt or locked entry should not block its neighbors.
+            continue;
+          }
         }
+      } catch {
+        continue;
       }
     }
   }
 
-  /**
-   * Enforce storage quota by removing oldest entries
-   */
   async enforceQuota(): Promise<void> {
-    if (!('storage' in navigator) || !navigator.storage) return;
+    let quota = await this.estimate();
+    if (!quota || quota.percentage < this.QUOTA_THRESHOLD * 100) return;
 
-    const quota = await navigator.storage.estimate();
-    const totalQuota = quota.quota || 0;
-    const usedQuota = quota.usage || 0;
-
-    if (totalQuota === 0 || usedQuota / totalQuota < this.QUOTA_THRESHOLD) {
-      return;
-    }
-
-    // Remove entries from caches that allow purging
-    const cacheNames = await caches.keys();
-    
-    for (const cacheName of cacheNames) {
-      const strategy = this.findStrategyForCache(cacheName);
-      if (!strategy?.options.purgeOnQuotaError) continue;
-
-      const cache = await caches.open(cacheName);
-      const keys = await cache.keys();
-
-      // Remove oldest entries in batches
-      const entriesToRemove = Math.min(this.CLEANUP_BATCH_SIZE, keys.length);
-      for (let i = 0; i < entriesToRemove; i++) {
-        await cache.delete(keys[i]);
+    // Only evict regenerable assets. Recheck storage after each bounded batch,
+    // even if a delete fails, and stop immediately if pressure is unknown.
+    for (const name of await this.cacheNames()) {
+      if (!this.findStrategyForCache(name)?.options.purgeOnQuotaError) continue;
+      try {
+        const cache = await caches.open(name);
+        const keys = await cache.keys();
+        for (const key of keys.slice(0, this.CLEANUP_BATCH_SIZE)) {
+          await cache.delete(key);
+        }
+      } catch {
+        // Recheck the quota before touching another cache.
       }
-
-      // Check if we're under quota threshold
-      const newQuota = await navigator.storage.estimate();
-      const newUsed = newQuota.usage || 0;
-      if (newUsed / totalQuota < this.QUOTA_THRESHOLD) {
-        break;
-      }
+      quota = await this.estimate();
+      if (!quota || quota.percentage < this.QUOTA_THRESHOLD * 100) break;
     }
   }
 
@@ -231,20 +205,20 @@ class CacheManagerImpl implements CacheManager {
    * Warm cache with specified URLs
    */
   async warmCache(urls: string[]): Promise<void> {
-    if (!('caches' in window)) return;
+    if (typeof window === 'undefined' || !('caches' in window)) return;
 
     const promises = urls.map(async (url) => {
       try {
         const response = await fetch(url);
-        if (response.ok) {
+        if (CacheUtils.isCacheable(response)) {
           const strategy = this.findStrategyForUrl(url);
           if (strategy) {
             const cache = await caches.open(strategy.options.name);
             await cache.put(url, response.clone());
           }
         }
-      } catch (error) {
-        console.warn(`Failed to warm cache for ${url}:`, error);
+      } catch {
+        console.warn('Cache warm-up failed');
       }
     });
 
@@ -255,7 +229,7 @@ class CacheManagerImpl implements CacheManager {
    * Get size of a specific cache
    */
   async getCacheSize(cacheName: string): Promise<number> {
-    if (!('caches' in window)) return 0;
+    if (typeof window === 'undefined' || !('caches' in window)) return 0;
 
     try {
       const cache = await caches.open(cacheName);
@@ -270,11 +244,11 @@ class CacheManagerImpl implements CacheManager {
    * Delete a specific cache entry
    */
   async deleteCacheEntry(cacheName: string, url: string): Promise<boolean> {
-    if (!('caches' in window)) return false;
+    if (typeof window === 'undefined' || !('caches' in window)) return false;
 
     try {
       const cache = await caches.open(cacheName);
-      return cache.delete(url);
+      return await cache.delete(url);
     } catch {
       return false;
     }
@@ -291,8 +265,8 @@ class CacheManagerImpl implements CacheManager {
         const response = await cache.match(request);
         if (response) {
           const contentLength = response.headers.get('content-length');
-          if (contentLength) {
-            totalSize += parseInt(contentLength, 10);
+          if (contentLength && /^\d+$/.test(contentLength)) {
+            totalSize += Number(contentLength);
           } else {
             // Estimate size if content-length is not available
             const blob = await response.blob();
@@ -311,9 +285,10 @@ class CacheManagerImpl implements CacheManager {
    * Find cache strategy for a given cache name
    */
   private findStrategyForCache(cacheName: string): CacheStrategy | undefined {
-    return DEFAULT_CACHE_STRATEGIES.find(
-      strategy => strategy.options.name === cacheName
-    );
+    // Workbox names from next.config.ts. Do not match unrelated origin caches.
+    const assets = ['static-js-assets', 'static-style-assets', 'static-image-assets', 'next-image'];
+    const name = assets.includes(cacheName) ? 'static-assets-cache' : cacheName;
+    return DEFAULT_CACHE_STRATEGIES.find(strategy => strategy.options.name === name);
   }
 
   /**
@@ -389,7 +364,7 @@ export const CacheUtils = {
    * Check if cached response is expired
    */
   isExpired(response: Response, maxAgeSeconds: number): boolean {
-    const cachedAt = response.headers.get('sw-cached-at');
+    const cachedAt = response.headers.get('sw-cached-at') ?? response.headers.get('date');
     if (!cachedAt) return false;
 
     const cachedTime = new Date(cachedAt).getTime();
