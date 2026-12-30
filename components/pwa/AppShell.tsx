@@ -18,39 +18,26 @@ export const AppShell: React.FC<AppShellProps> = ({
   launchScreenDuration = 1500,
   className = '',
 }) => {
-  const [isLoading, setIsLoading] = useState(showLaunchScreen);
-  const [isStandaloneMode, setIsStandaloneMode] = useState(false);
-  const [isHydrated, setIsHydrated] = useState(false);
+  // Use the same fallback on the server and on the first client render.
+  const [standalone, setStandalone] = useState<boolean | null>(null);
+  const [launched, setLaunched] = useState(false);
+  const showingLaunch = standalone === true && showLaunchScreen && !launched && launchScreenDuration > 0;
 
   useEffect(() => {
-    // Check if running in standalone mode
-    setIsStandaloneMode(isStandalone());
-    setIsHydrated(true);
+    setStandalone(isStandalone());
+  }, []);
 
-    // Handle launch screen timing
-    if (showLaunchScreen) {
-      const timer = setTimeout(() => {
-        setIsLoading(false);
-      }, launchScreenDuration);
+  useEffect(() => {
+    if (!showingLaunch) return;
+    const timer = window.setTimeout(() => setLaunched(true), launchScreenDuration);
+    return () => window.clearTimeout(timer);
+  }, [showingLaunch, launchScreenDuration]);
 
-      return () => clearTimeout(timer);
-    } else {
-      setIsLoading(false);
-    }
-  }, [showLaunchScreen, launchScreenDuration]);
-
-  // Show loading state during hydration
-  if (!isHydrated) {
-    return <Loading backgroundClass="bg-zinc-950" />;
-  }
-
-  // Show launch screen for PWA
-  if (isLoading && isStandaloneMode) {
-    return <LaunchScreen />;
-  }
+  if (standalone === null) return <Loading backgroundClass="bg-zinc-950" />;
+  if (showingLaunch) return <LaunchScreen isPWA />;
 
   return (
-    <div className={`app-shell min-h-screen ${isStandaloneMode ? 'standalone-mode' : 'browser-mode'} ${className}`}>
+    <div className={`app-shell min-h-screen ${standalone ? 'standalone-mode' : 'browser-mode'} ${className}`}>
       {/* App Shell Header - Critical above-the-fold content */}
       <div className="app-shell-header">
         {/* This will be populated by the actual header component */}
