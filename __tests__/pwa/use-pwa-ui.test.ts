@@ -1,12 +1,5 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { jest } from '@jest/globals';
 import usePWAUI from '@/lib/hooks/usePWAUI';
-
-// Mock PWA config
-jest.mock('@/lib/pwa-config', () => ({
-  isStandalone: jest.fn(() => false),
-  getInstallSource: jest.fn(() => 'browser'),
-}));
 
 // Mock window properties
 const mockMatchMedia = jest.fn();
@@ -43,10 +36,10 @@ Object.defineProperty(window, 'getComputedStyle', {
   writable: true,
   value: jest.fn(() => ({
     getPropertyValue: jest.fn((prop: string) => {
-      if (prop === 'env(safe-area-inset-top)') return '20px';
-      if (prop === 'env(safe-area-inset-bottom)') return '10px';
-      if (prop === 'env(safe-area-inset-left)') return '0px';
-      if (prop === 'env(safe-area-inset-right)') return '0px';
+      if (prop === '--pwa-safe-area-inset-top') return '20px';
+      if (prop === '--pwa-safe-area-inset-bottom') return '10px';
+      if (prop === '--pwa-safe-area-inset-left') return '0px';
+      if (prop === '--pwa-safe-area-inset-right') return '0px';
       return '0px';
     }),
   })),
@@ -55,6 +48,8 @@ Object.defineProperty(window, 'getComputedStyle', {
 describe('usePWAUI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    Object.assign(window, { innerHeight: 800, innerWidth: 400, deferredPrompt: null });
+    Object.assign(window.navigator, { standalone: false });
 
     // Setup default matchMedia mock
     mockMatchMedia.mockImplementation((query: string) => ({
@@ -82,8 +77,7 @@ describe('usePWAUI', () => {
   });
 
   it('should detect standalone mode', async () => {
-    const { isStandalone } = await import('@/lib/pwa-config');
-    (isStandalone as jest.Mock).mockReturnValue(true);
+    Object.assign(window.navigator, { standalone: true });
 
     mockMatchMedia.mockImplementation((query: string) => ({
       matches: query === '(display-mode: standalone)',
@@ -187,30 +181,20 @@ describe('usePWAUI', () => {
 
   it('should calculate viewport height for standalone mode', async () => {
     // Set the mock before using the hook
-    const { isStandalone } = await import('@/lib/pwa-config');
-    (isStandalone as jest.Mock).mockReturnValue(true);
-
-    // Mock getComputedStyle to return safe area insets
-    const originalGetComputedStyle = window.getComputedStyle;
-    window.getComputedStyle = jest.fn(() => ({
-      getPropertyValue: (prop: string) => {
-        if (prop === 'env(safe-area-inset-top)') return '20px';
-        if (prop === 'env(safe-area-inset-bottom)') return '10px';
-        if (prop === 'env(safe-area-inset-left)') return '0px';
-        if (prop === 'env(safe-area-inset-right)') return '0px';
-        return '0px';
-      },
-    })) as any;
+    Object.assign(window.navigator, { standalone: true });
 
     const { result } = renderHook(() => usePWAUI());
+    expect(result.current.displayMode).toBe('standalone');
+    expect(result.current.getViewportHeight()).toBe('calc(100vh - 30px)');
+  });
 
-    await waitFor(() => {
-      const viewportHeight = result.current.getViewportHeight();
-      expect(viewportHeight).toBe('calc(100vh - 30px)'); // 20 + 10
-    });
-
-    // Restore original getComputedStyle
-    window.getComputedStyle = originalGetComputedStyle;
+  it('ignores missing and invalid CSS inset values', () => {
+    Object.assign(window.navigator, { standalone: true });
+    jest.mocked(window.getComputedStyle).mockReturnValueOnce({
+      getPropertyValue: (name: string) => name.endsWith('top') ? '4.5px' : 'unset',
+    } as CSSStyleDeclaration);
+    const { result } = renderHook(() => usePWAUI());
+    expect(result.current.getViewportHeight()).toBe('calc(100vh - 4.5px)');
   });
 
   it('should calculate viewport height for browser mode', async () => {
@@ -263,8 +247,7 @@ describe('usePWAUI', () => {
       value: 400,
     });
 
-    const { isStandalone } = await import('@/lib/pwa-config');
-    (isStandalone as jest.Mock).mockReturnValue(true);
+    Object.assign(window.navigator, { standalone: true });
 
     mockMatchMedia.mockImplementation((query: string) => ({
       matches: query === '(display-mode: standalone)',

@@ -9,11 +9,7 @@ interface StandaloneContextType {
   isLoading: boolean;
 }
 
-const StandaloneContext = createContext<StandaloneContextType>({
-  isStandalone: false,
-  installSource: 'unknown',
-  isLoading: true,
-});
+const StandaloneContext = createContext<StandaloneContextType | null>(null);
 
 export const useStandalone = () => {
   const context = useContext(StandaloneContext);
@@ -41,14 +37,8 @@ export const StandaloneProvider: React.FC<StandaloneProviderProps> = ({ children
       setInstallSource(source);
       setIsLoading(false);
 
-      // Add CSS class to body for global styling
-      if (standalone) {
-        document.body.classList.add('pwa-standalone');
-        document.documentElement.classList.add('pwa-standalone');
-      } else {
-        document.body.classList.remove('pwa-standalone');
-        document.documentElement.classList.remove('pwa-standalone');
-      }
+      document.body.classList.toggle('pwa-standalone', standalone);
+      document.documentElement.classList.toggle('pwa-standalone', standalone);
 
       // Track PWA usage
       if (typeof window !== 'undefined' && (window as any).gtag) {
@@ -62,16 +52,17 @@ export const StandaloneProvider: React.FC<StandaloneProviderProps> = ({ children
 
     checkStandaloneMode();
 
-    // Listen for display mode changes
-    const mediaQuery = window.matchMedia('(display-mode: standalone)');
-    const handleDisplayModeChange = () => {
-      checkStandaloneMode();
-    };
-
-    mediaQuery.addEventListener('change', handleDisplayModeChange);
+    const media = window.matchMedia?.('(display-mode: standalone)');
+    if (media?.addEventListener) media.addEventListener('change', checkStandaloneMode);
+    else media?.addListener?.(checkStandaloneMode);
+    window.addEventListener('appinstalled', checkStandaloneMode);
 
     return () => {
-      mediaQuery.removeEventListener('change', handleDisplayModeChange);
+      if (media?.removeEventListener) media.removeEventListener('change', checkStandaloneMode);
+      else media?.removeListener?.(checkStandaloneMode);
+      window.removeEventListener('appinstalled', checkStandaloneMode);
+      document.body.classList.remove('pwa-standalone');
+      document.documentElement.classList.remove('pwa-standalone');
     };
   }, []);
 

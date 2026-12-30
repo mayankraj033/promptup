@@ -26,8 +26,10 @@ export const PWA_BASE_STYLES = `
   .pwa-standalone {
     /* Prevent overscroll bounce */
     overscroll-behavior: none;
-    
-    /* Handle safe areas */
+  }
+
+  /* The provider marks both html and body. Apply the insets only once. */
+  body.pwa-standalone {
     padding-top: var(--pwa-safe-area-inset-top);
     padding-bottom: var(--pwa-safe-area-inset-bottom);
     padding-left: var(--pwa-safe-area-inset-left);

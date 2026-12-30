@@ -1,22 +1,12 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { jest } from '@jest/globals';
+import { act } from '@testing-library/react';
 import {
   StandaloneProvider,
   useStandalone,
   StandaloneUI,
 } from '@/components/pwa/StandaloneDetector';
-
-// Create mock functions
-const mockIsStandalone = jest.fn(() => false);
-const mockGetInstallSource = jest.fn(() => 'browser');
-
-// Mock PWA config
-jest.mock('@/lib/pwa-config', () => ({
-  isStandalone: mockIsStandalone,
-  getInstallSource: mockGetInstallSource,
-}));
 
 // Mock gtag
 // @ts-ignore
@@ -47,9 +37,7 @@ describe('StandaloneDetector', () => {
   beforeEach(() => {
     jest.clearAllMocks();
 
-    // Reset mocks to default values
-    mockIsStandalone.mockReturnValue(false);
-    mockGetInstallSource.mockReturnValue('browser');
+    Object.assign(navigator, { standalone: false });
 
     // Mock matchMedia
     Object.defineProperty(window, 'matchMedia', {
@@ -82,11 +70,7 @@ describe('StandaloneDetector', () => {
     });
 
     it('should detect standalone mode', async () => {
-      // Clear and reset mocks
-      mockIsStandalone.mockClear();
-      mockGetInstallSource.mockClear();
-      mockIsStandalone.mockReturnValue(true);
-      mockGetInstallSource.mockReturnValue('installed');
+      Object.assign(navigator, { standalone: true });
 
       render(
         <StandaloneProvider>
@@ -100,8 +84,7 @@ describe('StandaloneDetector', () => {
     });
 
     it('should add CSS classes to body in standalone mode', async () => {
-      mockIsStandalone.mockReturnValue(true);
-      mockGetInstallSource.mockReturnValue('installed');
+      Object.assign(navigator, { standalone: true });
 
       render(
         <StandaloneProvider>
@@ -117,8 +100,6 @@ describe('StandaloneDetector', () => {
     });
 
     it('should remove CSS classes when not in standalone mode', async () => {
-      mockIsStandalone.mockReturnValue(false);
-      mockGetInstallSource.mockReturnValue('browser');
 
       // First add the classes
       document.body.classList.add('pwa-standalone');
@@ -165,32 +146,35 @@ describe('StandaloneDetector', () => {
         value: jest.fn(() => mockMediaQuery),
       });
 
-      render(
+      const { unmount } = render(
         <StandaloneProvider>
           <TestComponent />
         </StandaloneProvider>,
       );
 
-      // Simulate display mode change
-      const changeHandler = mockMediaQuery.addEventListener.mock.calls.find(
-        (call) => call[0] === 'change',
-      )?.[1];
+      expect(screen.getByTestId('standalone')).toHaveTextContent('false');
+      const changeHandler = mockMediaQuery.addEventListener.mock.calls[0][1];
+      mockMediaQuery.matches = true;
+      act(() => changeHandler());
+      expect(screen.getByTestId('standalone')).toHaveTextContent('true');
+      expect(screen.getByTestId('install-source')).toHaveTextContent('installed');
+      unmount();
+      expect(mockMediaQuery.removeEventListener).toHaveBeenCalledWith('change', changeHandler);
+      expect(document.documentElement).not.toHaveClass('pwa-standalone');
+      expect(document.body).not.toHaveClass('pwa-standalone');
+    });
 
-      if (typeof changeHandler === 'function') {
-        changeHandler();
-      }
-
-      // Should re-check standalone mode
-      await waitFor(() => {
-        expect(screen.getByTestId('standalone')).toBeInTheDocument();
-      });
+    it('supports iOS standalone detection without matchMedia', () => {
+      Object.assign(window, { matchMedia: undefined });
+      Object.assign(navigator, { standalone: true });
+      render(<StandaloneProvider><TestComponent /></StandaloneProvider>);
+      expect(screen.getByTestId('install-source')).toHaveTextContent('installed');
     });
   });
 
   describe('StandaloneUI', () => {
     it('should render with standalone className when in standalone mode', async () => {
-      mockIsStandalone.mockReturnValue(true);
-      mockGetInstallSource.mockReturnValue('installed');
+      Object.assign(navigator, { standalone: true });
 
       render(
         <StandaloneProvider>
@@ -207,8 +191,6 @@ describe('StandaloneDetector', () => {
     });
 
     it('should render with browser className when not in standalone mode', async () => {
-      mockIsStandalone.mockReturnValue(false);
-      mockGetInstallSource.mockReturnValue('browser');
 
       render(
         <StandaloneProvider>

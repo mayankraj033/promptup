@@ -43,24 +43,31 @@ export const usePWAUI = () => {
       
       // Detect display mode
       let displayMode: PWAUIState['displayMode'] = 'browser';
-      if (window.matchMedia('(display-mode: standalone)').matches) {
+      if (window.matchMedia?.('(display-mode: standalone)').matches) {
         displayMode = 'standalone';
-      } else if (window.matchMedia('(display-mode: fullscreen)').matches) {
+      } else if (window.matchMedia?.('(display-mode: fullscreen)').matches) {
         displayMode = 'fullscreen';
-      } else if (window.matchMedia('(display-mode: minimal-ui)').matches) {
+      } else if (window.matchMedia?.('(display-mode: minimal-ui)').matches) {
         displayMode = 'minimal-ui';
       }
+
+      if (standalone && displayMode === 'browser') displayMode = 'standalone';
 
       // Detect orientation
       const orientation = window.innerHeight > window.innerWidth ? 'portrait' : 'landscape';
 
       // Get safe area insets (for devices with notches)
       const computedStyle = getComputedStyle(document.documentElement);
+      // env() is a CSS value. Read the computed variables defined by pwa-styles.
+      const inset = (side: string) => {
+        const value = parseFloat(computedStyle.getPropertyValue(`--pwa-safe-area-inset-${side}`));
+        return Number.isFinite(value) && value > 0 ? value : 0;
+      };
       const safeAreaInsets = {
-        top: parseInt(computedStyle.getPropertyValue('env(safe-area-inset-top)') || '0', 10),
-        bottom: parseInt(computedStyle.getPropertyValue('env(safe-area-inset-bottom)') || '0', 10),
-        left: parseInt(computedStyle.getPropertyValue('env(safe-area-inset-left)') || '0', 10),
-        right: parseInt(computedStyle.getPropertyValue('env(safe-area-inset-right)') || '0', 10),
+        top: inset('top'),
+        bottom: inset('bottom'),
+        left: inset('left'),
+        right: inset('right'),
       };
 
       // Check if app is installable
@@ -86,9 +93,9 @@ export const usePWAUI = () => {
     };
 
     // Listen for display mode changes
-    const standaloneMediaQuery = window.matchMedia('(display-mode: standalone)');
-    const fullscreenMediaQuery = window.matchMedia('(display-mode: fullscreen)');
-    const minimalUIMediaQuery = window.matchMedia('(display-mode: minimal-ui)');
+    const standaloneMediaQuery = window.matchMedia?.('(display-mode: standalone)');
+    const fullscreenMediaQuery = window.matchMedia?.('(display-mode: fullscreen)');
+    const minimalUIMediaQuery = window.matchMedia?.('(display-mode: minimal-ui)');
 
     const handleDisplayModeChange = () => {
       updatePWAState();
@@ -112,9 +119,11 @@ export const usePWAUI = () => {
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
     
-    standaloneMediaQuery.addEventListener('change', handleDisplayModeChange);
-    fullscreenMediaQuery.addEventListener('change', handleDisplayModeChange);
-    minimalUIMediaQuery.addEventListener('change', handleDisplayModeChange);
+    const media = [standaloneMediaQuery, fullscreenMediaQuery, minimalUIMediaQuery];
+    for (const query of media) {
+      if (query?.addEventListener) query.addEventListener('change', handleDisplayModeChange);
+      else query?.addListener?.(handleDisplayModeChange);
+    }
 
     return () => {
       clearTimeout(orientationTimeout);
@@ -123,9 +132,10 @@ export const usePWAUI = () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
       
-      standaloneMediaQuery.removeEventListener('change', handleDisplayModeChange);
-      fullscreenMediaQuery.removeEventListener('change', handleDisplayModeChange);
-      minimalUIMediaQuery.removeEventListener('change', handleDisplayModeChange);
+      for (const query of media) {
+        if (query?.removeEventListener) query.removeEventListener('change', handleDisplayModeChange);
+        else query?.removeListener?.(handleDisplayModeChange);
+      }
     };
   }, []);
 
@@ -139,7 +149,8 @@ export const usePWAUI = () => {
 
   const getViewportHeight = () => {
     if (state.isStandalone) {
-      return `calc(100vh - ${state.safeAreaInsets.top + state.safeAreaInsets.bottom}px)`;
+      const height = typeof CSS !== 'undefined' && CSS.supports?.('height', '100dvh') ? '100dvh' : '100vh';
+      return `calc(${height} - ${state.safeAreaInsets.top + state.safeAreaInsets.bottom}px)`;
     }
     return '100vh';
   };
