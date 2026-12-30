@@ -1,10 +1,11 @@
 import React from 'react';
 import { render, screen, waitFor, act } from '@testing-library/react';
-import { jest } from '@jest/globals';
+import { isPWAEnabled, isStandalone } from '@/lib/pwa-config';
 import PWAManager from '@/components/pwa/PWAManager';
 
 // Mock all PWA components
 jest.mock('@/components/pwa/StandaloneDetector', () => ({
+  useStandalone: () => ({ isStandalone: isStandalone(), isLoading: false }),
   StandaloneProvider: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="standalone-provider">{children}</div>
   ),
@@ -69,6 +70,8 @@ Object.defineProperty(window, 'gtag', {
 describe('PWAManager', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(isPWAEnabled).mockReturnValue(true);
+    jest.mocked(isStandalone).mockReturnValue(false);
     jest.useFakeTimers();
   });
 
@@ -88,8 +91,7 @@ describe('PWAManager', () => {
   });
 
   it('should not render PWA components when PWA is disabled', async () => {
-    const { isPWAEnabled } = await import('@/lib/pwa-config');
-    (isPWAEnabled as jest.Mock).mockReturnValue(false);
+    jest.mocked(isPWAEnabled).mockReturnValue(false);
 
     render(
       <PWAManager>
@@ -102,8 +104,7 @@ describe('PWAManager', () => {
   });
 
   it('should show launch screen in standalone mode', async () => {
-    const { isStandalone } = await import('@/lib/pwa-config');
-    (isStandalone as jest.Mock).mockReturnValue(true);
+    jest.mocked(isStandalone).mockReturnValue(true);
 
     render(
       <PWAManager showLaunchScreen={true}>
@@ -115,8 +116,7 @@ describe('PWAManager', () => {
   });
 
   it('should hide launch screen after duration', async () => {
-    const { isStandalone } = await import('@/lib/pwa-config');
-    (isStandalone as jest.Mock).mockReturnValue(true);
+    jest.mocked(isStandalone).mockReturnValue(true);
 
     render(
       <PWAManager showLaunchScreen={true} launchScreenDuration={1000}>
@@ -175,8 +175,7 @@ describe('PWAManager', () => {
   });
 
   it('should not show install components in standalone mode', async () => {
-    const { isStandalone } = await import('@/lib/pwa-config');
-    (isStandalone as jest.Mock).mockReturnValue(true);
+    jest.mocked(isStandalone).mockReturnValue(true);
 
     render(
       <PWAManager showInstallPrompt={true} showInstallBanner={true}>

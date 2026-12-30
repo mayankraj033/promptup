@@ -1,14 +1,15 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { StandaloneProvider } from './StandaloneDetector';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { StandaloneProvider, useStandalone } from './StandaloneDetector';
 import InstallPrompt from './InstallPrompt';
 import InstallBanner from './InstallBanner';
 import PWALaunchScreen from './PWALaunchScreen';
 import { ServiceWorkerUpdate } from './ServiceWorkerUpdate';
 import PWAErrorBoundary from './PWAErrorBoundary';
+import { watchInstallOffer } from '@/lib/hooks/useInstallOffer';
 import { injectPWAStyles } from '@/lib/pwa-styles';
-import { isPWAEnabled, isStandalone } from '@/lib/pwa-config';
+import { isPWAEnabled } from '@/lib/pwa-config';
 
 interface PWAManagerProps {
   children: React.ReactNode;
@@ -20,161 +21,91 @@ interface PWAManagerProps {
   bannerVariant?: 'top' | 'bottom';
 }
 
-export const PWAManager: React.FC<PWAManagerProps> = ({
-  children,
+function useDelay(enabled: boolean, delay: number) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    setReady(false);
+    if (!enabled) return;
+    const timer = window.setTimeout(() => setReady(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [enabled, delay]);
+  return enabled && ready;
+}
+
+function PWAControls({
   showInstallPrompt = true,
   showInstallBanner = true,
   showLaunchScreen = true,
   launchScreenDuration = 2000,
   installPromptDelay = 5000,
   bannerVariant = 'top',
-}) => {
-  const [isLaunchScreenVisible, setIsLaunchScreenVisible] = useState(showLaunchScreen);
-  const [showPrompt, setShowPrompt] = useState(false);
-  const [showBanner, setShowBanner] = useState(false);
-  const [pwaEnabled, setPwaEnabled] = useState(false);
+}: Omit<PWAManagerProps, 'children'>) {
+  const { isLoading, isStandalone } = useStandalone();
+  const [launched, setLaunched] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const installed = useRef(false);
+  const allowInstall = !dismissed && !isStandalone;
+  const banner = useDelay(!isLoading && allowInstall && showInstallBanner, 1000);
+  const prompt = useDelay(!isLoading && allowInstall && showInstallPrompt, installPromptDelay);
 
   useEffect(() => {
-    // Check if PWA features should be enabled
-    setPwaEnabled(isPWAEnabled());
-    
-    // Inject PWA styles
     injectPWAStyles();
-    
-    // Handle launch screen timing
-    if (showLaunchScreen && isStandalone()) {
-      const timer = setTimeout(() => {
-        setIsLaunchScreenVisible(false);
-      }, launchScreenDuration);
-      
-      return () => clearTimeout(timer);
-    } else {
-      setIsLaunchScreenVisible(false);
-    }
-  }, [showLaunchScreen, launchScreenDuration]);
+  }, []);
 
   useEffect(() => {
-    if (!pwaEnabled || isStandalone()) return;
+    if (!allowInstall || !(showInstallPrompt || showInstallBanner)) return;
+    return watchInstallOffer(() => {});
+  }, [allowInstall, showInstallPrompt, showInstallBanner]);
 
-    // Show install prompt after delay
-    if (showInstallPrompt) {
-      const promptTimer = setTimeout(() => {
-        setShowPrompt(true);
-      }, installPromptDelay);
-
-      return () => clearTimeout(promptTimer);
-    }
-
-    // Show install banner
-    if (showInstallBanner) {
-      const bannerTimer = setTimeout(() => {
-        setShowBanner(true);
-      }, 1000);
-
-      return () => clearTimeout(bannerTimer);
-    }
-  }, [pwaEnabled, showInstallPrompt, showInstallBanner, installPromptDelay]);
-
-  const handleInstall = () => {
-    setShowPrompt(false);
-    setShowBanner(false);
-    
-    // Track installation
-    if (typeof window !== 'undefined' && (window as any).gtag) {
-      (window as any).gtag('event', 'pwa_install_success', {
-        event_category: 'PWA',
-        event_label: 'user_initiated',
-      });
-    }
-  };
-
-  const handleDismiss = () => {
-    setShowPrompt(false);
-    setShowBanner(false);
-  };
-
-  if (!pwaEnabled) {
-    return <>{children}</>;
-  }
+  const dismiss = useCallback(() => setDismissed(true), []);
+  const complete = useCallback(() => setLaunched(true), []);
+  const handleInstall = useCallback(() => {
+    if (installed.current) return;
+    installed.current = true;
+    dismiss();
+    const analytics = window as Window & { gtag?: (...args: unknown[]) => void };
+    analytics.gtag?.('event', 'pwa_install_success', {
+      event_category: 'PWA',
+      event_label: 'user_initiated',
+    });
+  }, [dismiss]);
 
   return (
-    <PWAErrorBoundary>
-      <StandaloneProvider>
-        {/* PWA Launch Screen */}
-        {isLaunchScreenVisible && (
-          <PWAErrorBoundary>
-            <PWALaunchScreen
-              duration={launchScreenDuration}
-              onComplete={() => setIsLaunchScreenVisible(false)}
-            />
-          </PWAErrorBoundary>
-        )}
-
-        {/* Main App Content */}
-        <div className="pwa-app-container">
-          {children}
-        </div>
-
-        {/* PWA Install Components */}
-        {!isStandalone() && (
-          <>
-            {/* Install Banner */}
-            {showBanner && showInstallBanner && (
-              <PWAErrorBoundary>
-                <InstallBanner
-                  variant={bannerVariant}
-                  onInstall={handleInstall}
-                  onDismiss={handleDismiss}
-                />
-              </PWAErrorBoundary>
-            )}
-
-            {/* Install Prompt */}
-            {showPrompt && showInstallPrompt && (
-              <PWAErrorBoundary>
-                <InstallPrompt
-                  onInstall={handleInstall}
-                  onDismiss={handleDismiss}
-                />
-              </PWAErrorBoundary>
-            )}
-          </>
-        )}
-
-        {/* Service Worker Update Notification */}
+    <>
+      {!isLoading && isStandalone && showLaunchScreen && !launched && (
         <PWAErrorBoundary>
-          <ServiceWorkerUpdate />
+          <PWALaunchScreen duration={launchScreenDuration} onComplete={complete} />
         </PWAErrorBoundary>
-
-        {/* PWA-specific styles */}
-        <style jsx global>{`
-          .pwa-app-container {
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-          }
-          
-          .pwa-standalone .pwa-app-container {
-            min-height: calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-            padding-top: env(safe-area-inset-top);
-            padding-bottom: env(safe-area-inset-bottom);
-            padding-left: env(safe-area-inset-left);
-            padding-right: env(safe-area-inset-right);
-          }
-          
-          .pwa-standalone {
-            overscroll-behavior: none;
-            -ms-overflow-style: none;
-            scrollbar-width: none;
-          }
-          
-          .pwa-standalone::-webkit-scrollbar {
-            display: none;
-          }
-        `}</style>
-      </StandaloneProvider>
-    </PWAErrorBoundary>
+      )}
+      {banner && (
+        <PWAErrorBoundary>
+          <InstallBanner variant={bannerVariant} onInstall={handleInstall} onDismiss={dismiss} />
+        </PWAErrorBoundary>
+      )}
+      {prompt && (
+        <PWAErrorBoundary>
+          <InstallPrompt onInstall={handleInstall} onDismiss={dismiss} />
+        </PWAErrorBoundary>
+      )}
+      <PWAErrorBoundary>
+        <ServiceWorkerUpdate />
+      </PWAErrorBoundary>
+    </>
   );
-};
+}
+
+export function PWAManager({ children, ...settings }: PWAManagerProps) {
+  if (!isPWAEnabled()) return <>{children}</>;
+
+  // Keep the application in a stable tree while overlays mount, fail or disappear.
+  return (
+    <StandaloneProvider>
+      {children}
+      <PWAErrorBoundary>
+        <PWAControls {...settings} />
+      </PWAErrorBoundary>
+    </StandaloneProvider>
+  );
+}
 
 export default PWAManager;

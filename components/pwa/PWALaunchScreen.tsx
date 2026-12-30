@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTheme } from '@/lib/themeContext';
 import { isStandalone } from '@/lib/pwa-config';
 import { cn } from '@/lib/utils';
@@ -23,54 +23,55 @@ export const PWALaunchScreen: React.FC<PWALaunchScreenProps> = ({
   className = '',
 }) => {
   const { theme } = useTheme();
-  const [isVisible, setIsVisible] = useState(true);
+  const [phase, setPhase] = useState<'hidden' | 'visible' | 'fading'>('hidden');
   const [progress, setProgress] = useState(0);
-  const [isStandaloneMode, setIsStandaloneMode] = useState(false);
-
+  const complete = useRef(onComplete);
   const isDark = theme.mode === 'dark';
 
   useEffect(() => {
-    setIsStandaloneMode(isStandalone());
-  }, []);
+    complete.current = onComplete;
+  }, [onComplete]);
 
   useEffect(() => {
-    // Animate progress bar
-    const progressInterval = setInterval(() => {
-      setProgress(prev => {
-        if (prev >= 100) {
-          clearInterval(progressInterval);
-          return 100;
-        }
-        return prev + 2;
-      });
-    }, duration / 50);
+    if (!isStandalone()) return;
+    if (duration <= 0 || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setPhase('hidden');
+      complete.current?.();
+      return;
+    }
 
-    // Hide launch screen after duration
-    const hideTimer = setTimeout(() => {
-      setIsVisible(false);
-      const fadeTimer = setTimeout(() => {
-        onComplete?.();
-      }, 300); // Wait for fade out animation
-      
-      return () => clearTimeout(fadeTimer);
+    setPhase('visible');
+    setProgress(0);
+    const start = Date.now();
+    const progressTimer = window.setInterval(() => {
+      setProgress(Math.min(100, Math.round(((Date.now() - start) / duration) * 100)));
+    }, Math.max(16, duration / 50));
+    const fadeTimer = window.setTimeout(() => {
+      window.clearInterval(progressTimer);
+      setProgress(100);
+      setPhase('fading');
     }, duration);
+    const finishTimer = window.setTimeout(() => {
+      setPhase('hidden');
+      complete.current?.();
+    }, duration + 300);
 
     return () => {
-      clearInterval(progressInterval);
-      clearTimeout(hideTimer);
+      window.clearInterval(progressTimer);
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(finishTimer);
     };
-  }, [duration, onComplete]);
+  }, [duration]);
 
-  // Only show launch screen in standalone mode
-  if (!isStandaloneMode) {
-    return null;
-  }
+  if (phase === 'hidden') return null;
 
   return (
     <div
+      role="status"
+      aria-label={`Starting ${title}`}
       className={cn(
         "fixed inset-0 z-[9999] flex items-center justify-center transition-opacity duration-300",
-        isVisible ? "opacity-100" : "opacity-0 pointer-events-none",
+        phase === 'visible' ? "opacity-100" : "opacity-0 pointer-events-none",
         isDark ? "bg-black" : "bg-white",
         className
       )}

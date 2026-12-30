@@ -1,52 +1,17 @@
 import React from 'react';
 import { render, screen, waitFor, act } from '@testing-library/react';
-import { jest } from '@jest/globals';
-
-// Create a mock theme context
-const mockThemeContext = {
-  theme: {
-    mode: 'dark' as const,
-    accent: 'crimson' as const,
-    font: 'geist' as const,
-    background: 'gradient' as const,
-    badgePair: 'gold-green' as const,
-    chatInputStyle: 'default' as const,
-  },
-  setMode: jest.fn(),
-  setAccent: jest.fn(),
-  setFont: jest.fn(),
-  setBackground: jest.fn(),
-  setBadgePair: jest.fn(),
-  toggleMode: jest.fn(),
-  resetTheme: jest.fn(),
-  updateTheme: jest.fn(),
-  isLoading: false,
-  isInitialized: true,
-};
-
-// Mock the entire theme context module
-jest.mock('@/lib/themeContext', () => {
-  const React = require('react');
-  const ThemeContext = React.createContext(null);
-  
-  return {
-    useTheme: () => mockThemeContext,
-    ThemeProvider: ({ children }: { children: React.ReactNode }) => 
-      React.createElement(ThemeContext.Provider, { value: mockThemeContext }, children),
-  };
-});
-
-// Mock PWA config
-jest.mock('@/lib/pwa-config', () => ({
-  isStandalone: jest.fn(() => true),
-}));
-
-// Import the actual component after mocking dependencies
+import { isStandalone } from '@/lib/pwa-config';
 import PWALaunchScreen from '@/components/pwa/PWALaunchScreen';
+
+const mockThemeContext = { theme: { mode: 'dark' } };
+jest.mock('@/lib/themeContext', () => ({ useTheme: () => mockThemeContext }));
+jest.mock('@/lib/pwa-config', () => ({ isStandalone: jest.fn() }));
 
 describe('PWALaunchScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(isStandalone).mockReturnValue(true);
+    mockThemeContext.theme.mode = 'dark';
     jest.useFakeTimers();
   });
 
@@ -80,17 +45,17 @@ describe('PWALaunchScreen', () => {
     expect(screen.getByText('Initializing...')).toBeInTheDocument();
 
     // Advance time to show different loading states
-    jest.advanceTimersByTime(300);
+    act(() => jest.advanceTimersByTime(300));
     await waitFor(() => {
       expect(screen.getByText('Loading components...')).toBeInTheDocument();
     });
 
-    jest.advanceTimersByTime(300);
+    act(() => jest.advanceTimersByTime(300));
     await waitFor(() => {
       expect(screen.getByText('Almost ready...')).toBeInTheDocument();
     });
 
-    jest.advanceTimersByTime(400);
+    act(() => jest.advanceTimersByTime(400));
     await waitFor(() => {
       expect(screen.getByText('Welcome!')).toBeInTheDocument();
     });
@@ -101,7 +66,7 @@ describe('PWALaunchScreen', () => {
     render(<PWALaunchScreen duration={1000} onComplete={onComplete} />);
 
     // Fast-forward past the duration + fade out time
-    jest.advanceTimersByTime(1300);
+    act(() => jest.advanceTimersByTime(1300));
 
     await waitFor(() => {
       expect(onComplete).toHaveBeenCalled();
@@ -109,8 +74,7 @@ describe('PWALaunchScreen', () => {
   });
 
   it('should not render when not in standalone mode', () => {
-    const { isStandalone } = require('@/lib/pwa-config');
-    isStandalone.mockReturnValue(false);
+    jest.mocked(isStandalone).mockReturnValue(false);
 
     const { container } = render(<PWALaunchScreen />);
     expect(container.firstChild).toBeNull();
@@ -119,11 +83,11 @@ describe('PWALaunchScreen', () => {
   it('should fade out after duration', async () => {
     render(<PWALaunchScreen duration={1000} />);
 
-    const launchScreen = screen.getByText('PromptUp').closest('div');
+    const launchScreen = screen.getByRole('status');
     expect(launchScreen).toHaveClass('opacity-100');
 
     // Fast-forward to when it should start fading
-    jest.advanceTimersByTime(1000);
+    act(() => jest.advanceTimersByTime(1000));
 
     await waitFor(() => {
       expect(launchScreen).toHaveClass('opacity-0');
@@ -141,7 +105,7 @@ describe('PWALaunchScreen', () => {
   it('should apply custom className', () => {
     render(<PWALaunchScreen className="custom-launch-screen" />);
 
-    const launchScreen = screen.getByText('PromptUp').closest('div');
+    const launchScreen = screen.getByRole('status');
     expect(launchScreen).toHaveClass('custom-launch-screen');
   });
 
@@ -151,10 +115,41 @@ describe('PWALaunchScreen', () => {
 
     render(<PWALaunchScreen />);
 
-    // Should render without errors in light mode
+    expect(screen.getByRole('status')).toHaveClass('bg-white');
     expect(screen.getByText('PromptUp')).toBeInTheDocument();
     
     // Reset to dark mode for other tests
     mockThemeContext.theme.mode = 'dark';
+  });
+
+  it('does not fire a completion callback after unmounting during the fade', () => {
+    const onComplete = jest.fn();
+    const { unmount } = render(<PWALaunchScreen duration={500} onComplete={onComplete} />);
+    act(() => jest.advanceTimersByTime(600));
+    unmount();
+    act(() => jest.advanceTimersByTime(500));
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('uses the latest callback without restarting the animation', () => {
+    const first = jest.fn();
+    const last = jest.fn();
+    const { rerender } = render(<PWALaunchScreen duration={500} onComplete={first} />);
+    act(() => jest.advanceTimersByTime(400));
+    rerender(<PWALaunchScreen duration={500} onComplete={last} />);
+    act(() => jest.advanceTimersByTime(400));
+    expect(first).not.toHaveBeenCalled();
+    expect(last).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('respects reduced motion without scheduling timers', () => {
+    jest.mocked(window.matchMedia).mockReturnValueOnce({ matches: true } as MediaQueryList);
+    const onComplete = jest.fn();
+    render(<PWALaunchScreen onComplete={onComplete} />);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

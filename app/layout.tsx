@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import PWAManager from '@/components/pwa/PWAManager';
 import { ThemeProvider } from '@/lib/themeContext';
 import { AuthProvider } from '@/lib/auth';
 import { siteUrl } from '@/lib/project';
@@ -28,7 +29,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className="dark">
       <body>
         <AuthProvider>
-          <ThemeProvider>{children}</ThemeProvider>
+          <ThemeProvider>
+            <PWAManager showInstallBanner={false}>{children}</PWAManager>
+          </ThemeProvider>
         </AuthProvider>
       </body>
     </html>
