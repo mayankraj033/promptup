@@ -1,113 +1,80 @@
-import React from 'react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { jest } from '@jest/globals';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import InstallPrompt from '@/components/pwa/InstallPrompt';
-import { setupPWAMocks, createMockBeforeInstallPromptEvent } from './test-utils';
-
-// Mock PWA config
-jest.mock('@/lib/pwa-config', () => ({
-  isStandalone: jest.fn(() => false),
-}));
+import { watchInstallOffer } from '@/lib/hooks/useInstallOffer';
+import { offerInstall } from './install-event';
 
 describe('InstallPrompt', () => {
-  let mockBeforeInstallPromptEvent: ReturnType<typeof createMockBeforeInstallPromptEvent>;
-
   beforeEach(() => {
-    // Clear session storage
     sessionStorage.clear();
-    
-    // Reset mocks
-    jest.clearAllMocks();
-    
-    setupPWAMocks();
-    mockBeforeInstallPromptEvent = createMockBeforeInstallPromptEvent();
+    localStorage.clear();
   });
 
-  it('should render install prompt when installable', () => {
+  it('shows the install benefits only after the browser makes installation available', () => {
     render(<InstallPrompt />);
-    
-    // Simulate beforeinstallprompt event
-    const beforeInstallPromptHandler = (window.addEventListener as jest.Mock).mock.calls
-      .find(call => call[0] === 'beforeinstallprompt')?.[1];
-    
-    if (beforeInstallPromptHandler) {
-      beforeInstallPromptHandler(mockBeforeInstallPromptEvent);
+    expect(screen.queryByText('Install PromptUp')).toBeNull();
+    expect(offerInstall().defaultPrevented).toBe(true);
+    for (const label of ['Install PromptUp', 'Get the app experience', 'Faster loading', 'Works offline', 'Push notifications']) {
+      expect(screen.getByText(label)).toBeInTheDocument();
     }
-
-    expect(screen.getByText('Install PromptUp')).toBeInTheDocument();
-    expect(screen.getByText('Get the app experience')).toBeInTheDocument();
-    expect(screen.getByText('Faster loading')).toBeInTheDocument();
-    expect(screen.getByText('Works offline')).toBeInTheDocument();
-    expect(screen.getByText('Push notifications')).toBeInTheDocument();
   });
 
-  it('should handle install button click', async () => {
-    const onInstall = jest.fn();
-    render(<InstallPrompt onInstall={onInstall} />);
-    
-    // Simulate beforeinstallprompt event
-    const beforeInstallPromptHandler = (window.addEventListener as jest.Mock).mock.calls
-      .find(call => call[0] === 'beforeinstallprompt')?.[1];
-    
-    if (beforeInstallPromptHandler) {
-      beforeInstallPromptHandler(mockBeforeInstallPromptEvent);
+  it('uses an early event once and reports installation only once', async () => {
+    const stop = watchInstallOffer(() => {});
+    try {
+      const event = offerInstall();
+      const onInstall = jest.fn();
+      render(<InstallPrompt onInstall={onInstall} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+      await waitFor(() => expect(onInstall).toHaveBeenCalledTimes(1));
+      fireEvent(window, new Event('appinstalled'));
+      expect(event.prompt).toHaveBeenCalledTimes(1);
+      expect(onInstall).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Install PromptUp')).toBeNull();
+    } finally {
+      stop();
     }
-
-    const installButton = screen.getByRole('button', { name: /install/i });
-    fireEvent.click(installButton);
-
-    await waitFor(() => {
-      expect(mockBeforeInstallPromptEvent.prompt).toHaveBeenCalled();
-    });
   });
 
-  it('should handle dismiss button click', () => {
+  it('persists session dismissal and stays hidden on further offers', () => {
     const onDismiss = jest.fn();
     render(<InstallPrompt onDismiss={onDismiss} />);
-    
-    // Simulate beforeinstallprompt event
-    const beforeInstallPromptHandler = (window.addEventListener as jest.Mock).mock.calls
-      .find(call => call[0] === 'beforeinstallprompt')?.[1];
-    
-    if (beforeInstallPromptHandler) {
-      beforeInstallPromptHandler(mockBeforeInstallPromptEvent);
-    }
-
-    const dismissButton = screen.getByLabelText('Dismiss install prompt');
-    fireEvent.click(dismissButton);
-
-    expect(onDismiss).toHaveBeenCalled();
+    offerInstall();
+    fireEvent.click(screen.getByLabelText('Dismiss install prompt'));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem('pwa-install-dismissed')).toBe('true');
+    offerInstall();
+    expect(screen.queryByText('Install PromptUp')).toBeNull();
   });
 
-  it('should not render when already dismissed', () => {
+  it('honors existing dismissal', () => {
     sessionStorage.setItem('pwa-install-dismissed', 'true');
-    
     render(<InstallPrompt />);
-    
-    expect(screen.queryByText('Install PromptUp')).not.toBeInTheDocument();
+    offerInstall();
+    expect(screen.queryByText('Install PromptUp')).toBeNull();
   });
 
-  it('should show loading state during installation', async () => {
-    const slowPrompt = {
-      ...mockBeforeInstallPromptEvent,
-      prompt: jest.fn(() => new Promise(resolve => setTimeout(resolve, 100))),
-    };
-
+  it('disables the button while a browser decision is pending', async () => {
+    let resolve!: () => void;
+    const pending = new Promise<void>(done => { resolve = done; });
     render(<InstallPrompt />);
-    
-    // Simulate beforeinstallprompt event
-    const beforeInstallPromptHandler = (window.addEventListener as jest.Mock).mock.calls
-      .find(call => call[0] === 'beforeinstallprompt')?.[1];
-    
-    if (beforeInstallPromptHandler) {
-      beforeInstallPromptHandler(slowPrompt);
-    }
-
-    const installButton = screen.getByRole('button', { name: /install/i });
-    fireEvent.click(installButton);
-
+    const event = offerInstall(jest.fn(() => pending));
+    const button = screen.getByRole('button', { name: 'Install' });
+    fireEvent.click(button);
     expect(screen.getByText('Installing...')).toBeInTheDocument();
-    expect(installButton).toBeDisabled();
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(event.prompt).toHaveBeenCalledTimes(1);
+    await act(async () => resolve());
+    expect(screen.queryByText('Installing...')).toBeNull();
+  });
+
+  it('does not report an installation when the native dialog is declined', async () => {
+    const onInstall = jest.fn();
+    render(<InstallPrompt onInstall={onInstall} />);
+    offerInstall(undefined, 'dismissed');
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+    await waitFor(() => expect(screen.queryByText('Install PromptUp')).toBeNull());
+    expect(onInstall).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('pwa-install-dismissed')).toBe('true');
   });
 });

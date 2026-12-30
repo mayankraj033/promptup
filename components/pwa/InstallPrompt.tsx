@@ -1,17 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { X, Download, Zap, Wifi, Bell } from 'lucide-react';
-import { isStandalone } from '@/lib/pwa-config';
-
-interface BeforeInstallPromptEvent extends Event {
-  readonly platforms: ReadonlyArray<string>;
-  readonly userChoice: Promise<{
-    outcome: 'accepted' | 'dismissed';
-    platform: string;
-  }>;
-  prompt(): Promise<void>;
-}
+import { useInstallOffer } from '@/lib/hooks/useInstallOffer';
 
 interface InstallPromptProps {
   onInstall?: () => void;
@@ -24,102 +15,10 @@ export const InstallPrompt: React.FC<InstallPromptProps> = ({
   onDismiss,
   className = '',
 }) => {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isVisible, setIsVisible] = useState(false);
-  const [isInstalling, setIsInstalling] = useState(false);
-  const [isDismissed, setIsDismissed] = useState(false);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    // Check if already dismissed in this session
-    const dismissed = sessionStorage.getItem('pwa-install-dismissed');
-    if (dismissed) {
-      setIsDismissed(true);
-      return;
-    }
-
-    // Don't show if already installed
-    if (isStandalone()) {
-      return;
-    }
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      const promptEvent = e as BeforeInstallPromptEvent;
-      if (isMounted) {
-        setDeferredPrompt(promptEvent);
-        setIsVisible(true);
-      }
-    };
-
-    const handleAppInstalled = () => {
-      if (isMounted) {
-        setDeferredPrompt(null);
-        setIsVisible(false);
-        onInstall?.();
-      }
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-
-    return () => {
-      isMounted = false;
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-    };
-  }, [onInstall]);
-
-  const handleInstall = async () => {
-    if (!deferredPrompt) return;
-
-    setIsInstalling(true);
-    
-    try {
-      await deferredPrompt.prompt();
-      const choiceResult = await deferredPrompt.userChoice;
-      
-      if (choiceResult.outcome === 'accepted') {
-        // Track successful installation
-        if (typeof window !== 'undefined' && (window as any).gtag) {
-          (window as any).gtag('event', 'pwa_install_success', {
-            event_category: 'PWA',
-            event_label: 'install_prompt',
-          });
-        }
-        onInstall?.();
-      } else {
-        // Track dismissal
-        if (typeof window !== 'undefined' && (window as any).gtag) {
-          (window as any).gtag('event', 'pwa_install_dismissed', {
-            event_category: 'PWA',
-            event_label: 'install_prompt',
-          });
-        }
-      }
-    } catch (error) {
-      console.error('Error during PWA installation:', error instanceof Error ? error.message : 'Unknown error');
-      // Reset state on error
-      setIsInstalling(false);
-      setIsVisible(false);
-    } finally {
-      setDeferredPrompt(null);
-      setIsVisible(false);
-      setIsInstalling(false);
-    }
-  };
-
-  const handleDismiss = () => {
-    setIsVisible(false);
-    setIsDismissed(true);
-    sessionStorage.setItem('pwa-install-dismissed', 'true');
-    onDismiss?.();
-  };
-
-  if (!isVisible || isDismissed || isStandalone()) {
-    return null;
-  }
+  const { isVisible, isInstalling, handleInstall, handleDismiss } = useInstallOffer(
+    'prompt', onInstall, onDismiss
+  );
+  if (!isVisible) return null;
 
   return (
     <div className={`fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:max-w-sm z-50 ${className}`}>
@@ -139,7 +38,8 @@ export const InstallPrompt: React.FC<InstallPromptProps> = ({
             </div>
           </div>
           <button
-            onClick={handleDismiss}
+            type="button"
+            onClick={() => handleDismiss()}
             className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
             aria-label="Dismiss install prompt"
           >
@@ -164,6 +64,7 @@ export const InstallPrompt: React.FC<InstallPromptProps> = ({
 
         <div className="flex space-x-2">
           <button
+            type="button"
             onClick={handleInstall}
             disabled={isInstalling}
             className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium py-2 px-3 rounded-md transition-colors flex items-center justify-center space-x-1"
@@ -181,7 +82,8 @@ export const InstallPrompt: React.FC<InstallPromptProps> = ({
             )}
           </button>
           <button
-            onClick={handleDismiss}
+            type="button"
+            onClick={() => handleDismiss()}
             className="px-3 py-2 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors"
           >
             Later

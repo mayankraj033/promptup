@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { X, Download, Smartphone, Monitor } from 'lucide-react';
-import { isStandalone } from '@/lib/pwa-config';
+import { useInstallOffer } from '@/lib/hooks/useInstallOffer';
 
 interface InstallBannerProps {
   onInstall?: () => void;
@@ -19,109 +19,10 @@ export const InstallBanner: React.FC<InstallBannerProps> = ({
   variant = 'top',
   showOnce = true,
 }) => {
-  const [isVisible, setIsVisible] = useState(false);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [isInstalling, setIsInstalling] = useState(false);
-
-  useEffect(() => {
-    // Don't show if already installed
-    if (isStandalone()) {
-      return;
-    }
-
-    // Check if banner was permanently dismissed
-    if (showOnce && localStorage.getItem('pwa-banner-dismissed')) {
-      return;
-    }
-
-    // Check if banner was dismissed in this session
-    if (sessionStorage.getItem('pwa-banner-session-dismissed')) {
-      return;
-    }
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-      
-      // Show banner after a short delay
-      setTimeout(() => {
-        setIsVisible(true);
-      }, 2000);
-    };
-
-    const handleAppInstalled = () => {
-      setIsVisible(false);
-      setDeferredPrompt(null);
-      onInstall?.();
-      
-      // Track installation
-      if (typeof window !== 'undefined' && (window as any).gtag) {
-        (window as any).gtag('event', 'pwa_install', {
-          event_category: 'PWA',
-          event_label: 'banner',
-        });
-      }
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-    };
-  }, [onInstall, showOnce]);
-
-  const handleInstall = async () => {
-    if (!deferredPrompt) return;
-
-    setIsInstalling(true);
-    
-    try {
-      await deferredPrompt.prompt();
-      const choiceResult = await deferredPrompt.userChoice;
-      
-      // Track user choice
-      if (typeof window !== 'undefined' && (window as any).gtag) {
-        (window as any).gtag('event', 'pwa_install_prompt', {
-          event_category: 'PWA',
-          event_label: choiceResult.outcome,
-          custom_parameter_1: 'banner',
-        });
-      }
-      
-      if (choiceResult.outcome === 'accepted') {
-        console.log('PWA installation accepted from banner');
-        onInstall?.();
-      }
-    } catch (error) {
-      console.error('Error during PWA installation from banner:', error);
-    } finally {
-      setDeferredPrompt(null);
-      setIsVisible(false);
-      setIsInstalling(false);
-    }
-  };
-
-  const handleDismiss = (permanent = false) => {
-    setIsVisible(false);
-    
-    if (permanent) {
-      localStorage.setItem('pwa-banner-dismissed', 'true');
-    } else {
-      sessionStorage.setItem('pwa-banner-session-dismissed', 'true');
-    }
-    
-    // Track dismissal
-    if (typeof window !== 'undefined' && (window as any).gtag) {
-      (window as any).gtag('event', 'pwa_banner_dismiss', {
-        event_category: 'PWA',
-        event_label: permanent ? 'permanent' : 'session',
-      });
-    }
-    
-    onDismiss?.();
-  };
+  const { isVisible, isInstalling, handleInstall, handleDismiss } = useInstallOffer(
+    'banner', onInstall, onDismiss, showOnce
+  );
+  if (!isVisible) return null;
 
   const getDeviceIcon = () => {
     if (typeof window === 'undefined') return Monitor;
@@ -133,10 +34,6 @@ export const InstallBanner: React.FC<InstallBannerProps> = ({
   };
 
   const DeviceIcon = getDeviceIcon();
-
-  if (!isVisible || isStandalone()) {
-    return null;
-  }
 
   const bannerClasses = variant === 'top' 
     ? 'top-0 animate-in slide-in-from-top-2' 
@@ -163,6 +60,7 @@ export const InstallBanner: React.FC<InstallBannerProps> = ({
             
             <div className="flex items-center space-x-2">
               <button
+                type="button"
                 onClick={handleInstall}
                 disabled={isInstalling}
                 className="bg-white text-blue-600 hover:bg-blue-50 disabled:bg-gray-100 disabled:text-gray-400 px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center space-x-1"
@@ -182,12 +80,14 @@ export const InstallBanner: React.FC<InstallBannerProps> = ({
               
               <div className="flex items-center space-x-1">
                 <button
+                  type="button"
                   onClick={() => handleDismiss(false)}
                   className="text-blue-100 hover:text-white text-xs px-2 py-1 rounded transition-colors"
                 >
                   Later
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleDismiss(true)}
                   className="text-blue-100 hover:text-white p-1 rounded transition-colors"
                   aria-label="Dismiss permanently"
